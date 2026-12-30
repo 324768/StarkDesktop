@@ -150,12 +150,19 @@ impl XaiProtoBuilder {
             );
         }
 
+        // protoc requires filenames for both outputs. Use a private directory
+        // so parallel builds work on hosts without Unix device files.
+        let scratch = tempfile::TempDir::new()?;
+        let dependencies = scratch.path().join("dependencies.d");
+        let descriptor = scratch.path().join("descriptor.pb");
+        let prefix = format!("{}:", descriptor.display());
+
         // Can only process one input file when using --dependency_out=FILE.
         for proto in protos {
             let mut command = Command::new(protoc.unwrap_or(Path::new("protoc")));
             command
-                .arg("--dependency_out=/dev/stdout")
-                .arg("--descriptor_set_out=/dev/null");
+                .arg(format!("--dependency_out={}", dependencies.display()))
+                .arg(format!("--descriptor_set_out={}", descriptor.display()));
 
             // Add protoc's well-known types include directory first (if found).
             // This is needed for Bazel sandboxed builds where protoc and its
@@ -182,13 +189,11 @@ impl XaiProtoBuilder {
             }
 
             let output =
-                String::from_utf8(output.stdout).context("protoc command output not UTF-8")?;
-
+                fs::read_to_string(&dependencies).context("reading protoc dependencies")?;
             let mut lines = output.lines();
             let first_line = lines.next().context("protoc command output is empty")?;
-            let prefix = "/dev/null:";
-            let rem = first_line.strip_prefix(prefix).with_context(|| {
-                format!("protoc command output must start with /dev/null: {output:?}")
+            let rem = first_line.strip_prefix(&prefix).with_context(|| {
+                format!("protoc command output must start with {prefix} {output:?}")
             })?;
             for line in iter::once(rem).chain(lines) {
                 let line = line.trim();
@@ -359,5 +364,33 @@ pub fn configure() -> XaiProtoBuilder {
         file_descriptor_set_path: None,
         honor_debug_redact: false,
         btree_map_paths: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protoc_tracks_imports_in_a_directory_with_spaces() -> anyhow::Result<()> {
+        let protoc = find_protoc::find_protoc()?;
+        let dir = tempfile::Builder::new()
+            .prefix("proto imports ")
+            .tempdir()?;
+        let entry = dir.path().join("entry.proto");
+        fs::write(
+            dir.path().join("common.proto"),
+            r#"syntax = "proto3"; message Common {}"#,
+        )?;
+        fs::write(
+            &entry,
+            r#"syntax = "proto3"; import "common.proto"; message Entry { Common value = 1; }"#,
+        )?;
+        XaiProtoBuilder::emit_rerun_if_changed(
+            protoc.as_deref(),
+            None,
+            [entry.as_path()],
+            [dir.path()],
+        )
     }
 }

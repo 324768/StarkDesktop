@@ -60,7 +60,7 @@ impl ParentPlan {
                     }
                     chain.push(PathIdentity {
                         path: current.clone(),
-                        identity: FileIdentity::from_metadata(&metadata),
+                        identity: parent_identity(&current, &metadata)?,
                     });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -115,7 +115,7 @@ impl ParentPlan {
                 .map_err(|_| ManagedConfigError::ParentChanged(expected.path.clone()))?;
             if metadata.file_type().is_symlink()
                 || !metadata.is_dir()
-                || FileIdentity::from_metadata(&metadata) != expected.identity
+                || parent_identity(&expected.path, &metadata)? != expected.identity
             {
                 return Err(ManagedConfigError::ParentChanged(expected.path.clone()));
             }
@@ -127,7 +127,8 @@ impl ParentPlan {
 #[derive(Debug)]
 pub(super) struct ParentAnchor {
     path: PathBuf,
-    identity: FileIdentity,
+    identity: ParentIdentity,
+    #[cfg(unix)]
     directory: fs::File,
 }
 
@@ -140,13 +141,15 @@ impl ParentAnchor {
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
             return Err(ManagedConfigError::ParentChanged(path.to_path_buf()));
         }
+        #[cfg(unix)]
         let directory = fs::File::open(path).map_err(|source| ManagedConfigError::Read {
             path: path.to_path_buf(),
             source,
         })?;
         Ok(Self {
             path: path.to_path_buf(),
-            identity: FileIdentity::from_metadata(&metadata),
+            identity: parent_identity(path, &metadata)?,
+            #[cfg(unix)]
             directory,
         })
     }
@@ -179,7 +182,33 @@ impl ParentAnchor {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct PathIdentity {
     path: PathBuf,
-    identity: FileIdentity,
+    identity: ParentIdentity,
+}
+
+#[cfg(windows)]
+type ParentIdentity = crate::fs_atomic::FileId;
+#[cfg(not(windows))]
+type ParentIdentity = FileIdentity;
+
+// Creating a lock or backup changes its directory's modification time.
+// Check the directory itself, including its volume and file ID on Windows.
+#[cfg(windows)]
+fn parent_identity(
+    path: &Path,
+    metadata: &fs::Metadata,
+) -> Result<ParentIdentity, ManagedConfigError> {
+    crate::fs_atomic::file_id_nofollow(path, metadata).map_err(|source| ManagedConfigError::Read {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+#[cfg(not(windows))]
+fn parent_identity(
+    _: &Path,
+    metadata: &fs::Metadata,
+) -> Result<ParentIdentity, ManagedConfigError> {
+    Ok(FileIdentity::from_metadata(metadata))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

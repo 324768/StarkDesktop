@@ -227,7 +227,7 @@ fn invalid_inputs_and_all_marker_shapes_are_refused() {
         vec![b'x'; super::source::MAX_CONFIG_BYTES as usize + 1],
     )
     .unwrap();
-    let nul = temp.path().join("nul");
+    let nul = temp.path().join("embedded-nul");
     fs::write(&nul, b"a\0b").unwrap();
     let non_utf8 = temp.path().join("non-utf8");
     fs::write(&non_utf8, [0xff]).unwrap();
@@ -332,6 +332,19 @@ fn bytes_mode_and_actual_backup_are_exact() {
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o640
     );
+}
+
+#[test]
+fn creating_a_sibling_does_not_invalidate_the_planned_parent() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.rc");
+    let plan = ManagedConfig::plan(request(&path, &[("item", "body")])).unwrap();
+    let sibling = temp.path().join("sibling");
+    fs::write(&sibling, "unchanged").unwrap();
+    let expected = plan.updated_bytes().to_vec();
+    ManagedConfig::apply(plan).unwrap();
+    assert_eq!(fs::read(path).unwrap(), expected);
+    assert_eq!(fs::read_to_string(sibling).unwrap(), "unchanged");
 }
 
 #[test]

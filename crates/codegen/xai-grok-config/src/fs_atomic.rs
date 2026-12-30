@@ -413,7 +413,7 @@ fn followed_id_matches_target(link: &Path, target: &Path, followed_id: FileId) -
 // must not look like a dest swap. Overlayfs can reuse `st_ino` after
 // unlink+create; file type + symlink target cookie still distinguish that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FileId {
+pub(crate) struct FileId {
     #[cfg(unix)]
     dev: u64,
     #[cfg(unix)]
@@ -434,7 +434,7 @@ struct FileId {
     _unused: (),
 }
 
-fn file_id_nofollow(path: &Path, meta: &std::fs::Metadata) -> io::Result<FileId> {
+pub(crate) fn file_id_nofollow(path: &Path, meta: &std::fs::Metadata) -> io::Result<FileId> {
     #[cfg(unix)]
     {
         use std::hash::{Hash, Hasher};

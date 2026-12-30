@@ -186,9 +186,10 @@ fn plugin_inline_stdio_expands_plugin_root() {
     let Some(stdio) = stdio else {
         panic!("expected a stdio server");
     };
+    assert_eq!(stdio.args.len(), 1);
     assert_eq!(
-        vec![root.join("mcp-echo-server.py").display().to_string()],
-        stdio.args
+        std::path::Path::new(&stdio.args[0]),
+        root.join("mcp-echo-server.py")
     );
 }
 
