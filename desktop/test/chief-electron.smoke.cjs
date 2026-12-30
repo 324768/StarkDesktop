@@ -109,6 +109,16 @@ function localModel() {
       // ACP may append MCP status reminders to the user query and request separate
       // dashboard and session titles using the same model after every turn.
       const last = text(messages.findLast(m => m.role === "user"));
+      if (system.startsWith("You are Freedive in Stark on Windows.")) {
+        const { steps } = JSON.parse(last);
+        const action = [
+          { op: "windows" }, { op: "inspect", hwnd: "731" },
+          { op: "click", hwnd: "731", id: "a".repeat(24) }, { op: "done", text: "测试按钮已点击" },
+        ][steps.length];
+        assert.ok(action);
+        requests.push({ phase: "FREEDIVE", op: action.op });
+        return completion(res, model, JSON.stringify(action), stream);
+      }
       if (system.startsWith("Write an ultra-short dashboard line") ||
           last.startsWith("<system-reminder>Generate a session title")) {
         return completion(res, model, "Smoke", stream);
@@ -418,6 +428,8 @@ async function checkTeam(page, fixture, app) {
   await textarea.fill("生成一篇现在小红书热门的帖");
   const suggestion = page.locator("button.sbot-suggestion");
   await suggestion.waitFor();
+  assert.doesNotMatch(await page.locator(".sbot-composer-box").innerText(), /猜我想问|\/remember|\/new-part/);
+  assert.ok(await suggestion.locator("span").first().isVisible());
   const proposed = await suggestion.getAttribute("title");
   assert.ok(proposed.startsWith("生成一篇现在小红书热门的帖子"));
   await textarea.press("Tab");
@@ -451,6 +463,19 @@ async function checkTeam(page, fixture, app) {
   await code.locator('[data-code-action="copy"]').click();
   assert.equal(await app.evaluate(() => globalThis.testCopies.at(-1)), "const label = '<tag>';");
   console.log("syntax highlighting loaded only for code and preserved raw code copy");
+  const beforeHiring = fixture.requests.length;
+  const hired = await submitToChief("帮我招聘一个代码高手");
+  assert.ok(hired.staffedBotId && hired.text.includes("代码高手"));
+  assert.equal((await submitToChief("请帮我招募一名程序员")).staffedBotId, hired.staffedBotId);
+  assert.equal(fixture.requests.length, beforeHiring, "local team change reached the planner or agent");
+  assert.equal((await roster()).length, original.length + 2);
+  const auto = page.locator(".sbot-auto-delegate button");
+  await auto.click();
+  await page.locator('.sbot-auto-delegate button[aria-checked="false"]').waitFor();
+  assert.match((await submitToChief("帮我招聘一个设计师")).text, /自动分派已关闭/);
+  assert.equal((await roster()).length, original.length + 2);
+  assert.equal(fixture.requests.length, beforeHiring);
+  console.log("Chief handled 招聘一个代码高手 and reused the member without model or tool calls");
 }
 
 async function main() {
@@ -488,6 +513,12 @@ async function main() {
     console.log("Windows Ctrl+B toggled the sidebar both ways");
     const profile = await page.evaluate(() => window.stark.getAppInfo());
     assert.equal(profile.starkDir, path.join(home, ".stark"));
+    if (process.argv.includes("--freedive")) {
+      await require("./freedive-electron.cjs")({ app, page, fixture });
+      assert.deepEqual(fixture.failures, []);
+      console.log("PASS");
+      return;
+    }
     const ranges = await page.evaluate(async () => {
       const scans = ["1d","all","7d","30d"].map(range => window.stark.getUsageStats(range));
       return (await Promise.all(scans)).map(s => [s.range, s.totals.turns]);

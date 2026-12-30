@@ -80,6 +80,7 @@ function roleRules(db, bot, group, worker, direct = false, task = "") {
     direct ? "这是用户交给你的任务。请以你自己的身份直接向用户交付成品，不写内部汇报或转交说明。不允许再次分派或扩大授权。"
       : worker ? "只执行 Chief 交办的子任务。不要再次分派，不能扩大授权范围。报告实际完成项、证据和未完成项。"
       : "你是主控 Chief。直接向用户交付最终结果，区分已完成、失败和待确认的事项。",
+    !worker && "机器人招募由客户端本地完成。如果用户只想添加或安排团队成员且你未收到明确结果，请询问角色或提示使用“招募一个程序员”等指令。不要为招募查看源码、查找配置或运行命令，不要声称已经创建。",
     "涉及当前热点、排名和数据时，只将有可核实来源的内容写成事实。无法实时核实要说明，并将创作示例与实际数据区分开。",
     // A delegated session never inherits the member's private DM or personal memory.
     !worker && !group && mem("bot", bot.id),
@@ -180,7 +181,7 @@ class ChiefService {
       const named = mentions.targets.length > 0;
       const brief = addressedChief ? mentions.cleanText : text;
       const directed = enabled && !named && directedTasks(brief, members, initial.bots);
-      const request = enabled && !named && !directed && staffingRequest(brief);
+      const request = !named && !directed && staffingRequest(brief);
       let targeted;
       const priorByMember = new Map();
       if (named || directed) {
@@ -192,6 +193,14 @@ class ChiefService {
         });
         message.delegation = assignments({ assignments: tasks }, members);
       } else if (request) {
+        if (!enabled) {
+          message.text = "自动分派已关闭。开启后再发送招募请求，就可以把新成员加入团队。";
+          return;
+        }
+        if (request.clarify) {
+          message.text = "你想让哪位新成员负责什么工作？可以说“帮我招募一个代码高手”或“招个文案高手写三条标题”。";
+          return;
+        }
         update("Chief 正在安排负责人");
         signal.throwIfAborted();
         if (request.roles) {

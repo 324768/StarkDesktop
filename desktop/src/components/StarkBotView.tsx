@@ -448,10 +448,14 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
     const explicit = parsed.all || parsed.targets.length > 0;
     const admin = groupMembers.find((m) => m.id === activeGroup?.adminBotId) || groupMembers[0];
     const targets = !explicit && admin ? [admin] : parsed.targets;
+    // Even with delegation disabled, let the local team handler explain a
+    // recruitment request before an agent with workspace tools can receive it.
+    const checkRecruitment = !autoDelegate && /^(?:[@＠]?chief[\s，,：:]*)?(?:请|麻烦)?\s*(?:帮忙|帮我|给我|为我)?\s*(?:招聘|招募|招(?:一?[名个位])|(?:添加|新建|创建).{0,20}机器人)/i
+      .test(parsed.cleanText.trim());
     const sendToChief = activeBot?.id === CHIEF_ID
-      ? autoDelegate || explicit
-      : autoDelegate && !parsed.all && ((targets.length === 1 && targets[0].id === CHIEF_ID) ||
-          (explicit && wantsChiefReview(text)));
+      ? autoDelegate || explicit || checkRecruitment
+      : !parsed.all && (((autoDelegate || checkRecruitment) && targets.length === 1 && targets[0].id === CHIEF_ID) ||
+          (autoDelegate && explicit && wantsChiefReview(text)));
     const error = parsed.error || (explicit && !parsed.cleanText.trim() ? "请在点名后输入任务内容。" : undefined);
     return { targets, sendToChief, error };
   };
@@ -1267,7 +1271,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
                       ? `${chiefHint} 可协作成员包括${workers.map((b) => b.name).join("、")}。展开分派明细可以查看每位成员的结果。`
                       : `${chiefHint} 例如“帮我招募一个写文案高手”。`
                     : activeBot
-                    ? `${activeBot.role}。每个 F.R.I.D.A.Y 保持一条持久连续对话与长期记忆（MEMORY.md）；随时输入 /new-part 换段或 /remember 写入长期记忆。`
+                    ? activeBot.role
                     : `群聊包含 ${groupMembers.length} 位 F.R.I.D.A.Y 成员。直接发消息由群管理员回复，或输入 @名字 点名多位成员协作；输入 /goal 设定阶段目标。`}
                 </div>
               </div>
@@ -1367,8 +1371,8 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
                 autoDelegate && chiefIsDefault
                   ? `把任务交给 ${chief?.name}，也可以输入 @ 点名成员`
                   : activeBot
-                  ? `和 ${activeBot.name} 对话...（支持 /new-part 换段、/remember 写入记忆）`
-                  : `在 ${activeGroup?.name || "群聊"} 发消息...（输入 @ 点名成员，/goal 设目标）`
+                  ? `和 ${activeBot.name} 对话…`
+                  : `在 ${activeGroup?.name || "群聊"} 发消息…`
               }
               value={composerText}
               members={mentionMembers}
@@ -1395,23 +1399,6 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
                     <AtSign size={14} />
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="sbot-chip-btn"
-                  onClick={() => handleNewPart("")}
-                >
-                  /new-part
-                </button>
-                <button
-                  type="button"
-                  className="sbot-chip-btn"
-                  onClick={() => {
-                    setComposerText("/remember ");
-                    textareaRef.current?.focus();
-                  }}
-                >
-                  /remember
-                </button>
                 {activeGroup && (
                   <button
                     type="button"

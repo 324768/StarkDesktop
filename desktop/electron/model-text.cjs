@@ -1,4 +1,8 @@
 function extractText(payload, backend) {
+  // A truncated plan can still look like a valid, executable JSON object.
+  if (backend === "messages" && payload.stop_reason && !["end_turn", "stop_sequence"].includes(payload.stop_reason)) return;
+  if (backend === "responses" && payload.status && payload.status !== "completed") return;
+  if (backend === "chat_completions" && payload.choices?.[0]?.finish_reason && payload.choices[0].finish_reason !== "stop") return;
   if (backend === "messages") return payload.content?.find(c => c.type === "text")?.text;
   if (backend === "responses") return payload.output_text ||
     payload.output?.flatMap(m => m.content || []).find(c => c.type === "output_text")?.text;

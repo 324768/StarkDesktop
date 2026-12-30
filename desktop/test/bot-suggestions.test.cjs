@@ -143,6 +143,9 @@ test("only explicit staffing requests to Chief complete an available specialty",
   const emptyRoster = { members: [chief] };
   assert.equal(ask("帮我招募", emptyRoster), "帮我招募一个写文案高手");
   assert.equal(ask("请招募一位程序", emptyRoster), "请招募一位程序员");
+  assert.equal(ask("帮我招聘一个代码", emptyRoster), "帮我招聘一个代码高手");
+  assert.equal(ask("帮我招聘一个代码高", { members: [chief, { name: "程序员", role: "开发工程师" }] }), "");
+  assert.equal(ask("帮我招聘一位全职", emptyRoster), "");
   assert.equal(ask("招募一个文", emptyRoster), "招募一个文案高手");
   assert.equal(ask("招募一个研究"), "招募一个研究员");
   assert.equal(ask("招募一个文"), ""); // Already present.

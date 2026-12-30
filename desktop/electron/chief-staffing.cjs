@@ -10,7 +10,8 @@ const specialties = [
     instructions: "结合产品卖点、受众与渠道撰写标题、商品详情和推广文案。交付可直接使用的版本，不虚构数据或功效。",
   },
   {
-    match: /^(?:开发工程师|程序员|coder)$/i, existing: /开发工程师|程序员|\bcoder\b/i,
+    match: /^(?:开发工程师|软件工程师|程序员|coder|(?:写)?(?:代码|编程)的?(?:高手|专家))$/i,
+    existing: /开发工程师|软件工程师|程序员|(?:代码|编程)(?:高手|专家)|\bcoder\b/i,
     name: "程序员", role: "开发工程师", character: "cube", color: "sky",
   },
   {
@@ -24,33 +25,54 @@ const specialties = [
 ];
 
 function specialtyFor(label) {
-  const role = label.trim().replace(/(?:机器人|bot)?吧?$/i, "").trim();
-  const known = specialties.find(s => s.match.test(role));
-  if (known) return known;
+  const role = label.trim().replace(/[～~？?]+$/, "").replace(/(?:谢谢你?|多谢|辛苦了)$/, "").replace(/吧$/, "")
+    .replace(/(?:加入|加到|到|进)(?:我的|我们|当前|本)?(?:团队|群聊)(?:里|中)?$/, "")
+    .replace(/(?:机器人|bot)$/i, "").trim();
+  const alias = role.replace(/[ \t]/g, "");
+  const known = specialties.find(s => s.match.test(alias));
+  if (known) return /^(?:代码|编程)(?:高手|专家)$/.test(alias) ? { ...known, name: alias } : known;
   if (/^(?:运营|美工|剪辑|[\p{Script=Han}a-zA-Z]{1,12}(?:师|专家|高手|助理|分析员|运营|剪辑|策划|顾问))$/u.test(role)) {
     return { name: role, role, character: "star", color: "sky" };
   }
 }
 
+// Classify a bare acknowledgement or a hold request locally, for both one
+// member and multiple members. Never remove constraints from a real brief.
+function staffingTask(tail) {
+  const task = tail.replace(/^[\s，,。！!：:；;]+/, "").replace(/^(?:并)?(?:让|由)[他她它]们?/, "").trim();
+  const clauses = task.replace(/\s/g, "").split(/[，,。！!；;、～~]+/).filter(Boolean);
+  const courtesy = /^(?:谢谢你?|多谢|辛苦了|感谢|麻烦了)(?:了|啦|哈)?$/;
+  const hold = /^(?:请)?(?:先|暂时|现在|目前)?(?:(?:不要|不用|不必|不|别|无需)(?:执行|跑|运行|分配|派发|安排|做|使用)(?:任何|具体)?(?:命令|任务|操作|工具|代码|工作|事)?|待命|等我(?:通知|安排|指令))$/;
+  return clauses.every(s => courtesy.test(s) || hold.test(s)) ? "" : task;
+}
+
 function staffingRequest(text) {
   const request = text.trim().replace(/^[@＠]?chief[\s，,：:]*/i, "");
-  const prefix = /^请?(?:帮我|给我|为我)?(?:招募|招(?!聘)|分配|安排|新建|创建|添加)\s*(?:一?[个位名])?\s*(?:AI\s*)?/i.exec(request);
-  if (!prefix || /招聘|招工|面试|月薪|年薪|薪资|坐班|入职|简历|候选人/.test(request)) return;
+  const prefix = /^(?:请|麻烦)?\s*(?:帮我|帮忙|给我|为我)?\s*(招募|招聘|招|分配|安排|新建|创建|添加)\s*(?:一?[个位名])?\s*(?:AI\s*)?/i.exec(request);
+  if (!prefix) return;
   const rest = request.slice(prefix[0].length);
-  const head = rest.split(/[，,。！!：:\n]/, 1)[0];
+  // “招聘” can describe a team command. Real-world hiring details or an ad
+  // anywhere in the remaining brief must never change the bot roster.
+  if (/招聘|招工|面试|月薪|年薪|时薪|底薪|薪资|薪酬|薪水|工资|待遇|坐班|上班|到岗|驻场|双休|入职|简历|候选人|全职|兼职|实习|工作地点|工作经验|工作年限|五险|学历|应聘|启事|岗位要求|真人|线下/.test(rest) ||
+      /[\d一二三四五六七八九十]+\s*年[^，,。！!\n]{0,12}经验/.test(rest) ||
+      /\d+(?:\.\d+)?\s*[k千万元]?\s*[-~～—–至到]\s*\d+(?:\.\d+)?\s*[k千万元]/i.test(rest)) return;
+  if (prefix[1] === "招聘" && /^(?:文案|广告|海报|信息|通知|需求|方案|文书|流程|渠道)/.test(rest) && !/^文案(?:高手|专家|写手|助手|策划)/.test(rest)) return;
+  const head = rest.split(/[，,。！!：:；;\n]/, 1)[0];
   const labels = head.split(/(?:和|以及|、|与)\s*(?:一?[个位名])?/);
   if (labels.length > 1) {
     const roles = labels.map(specialtyFor);
-    if (roles.every(Boolean)) return { roles, task: rest.slice(head.length).replace(/^[\s，,。！!：:]+/, "") };
+    if (roles.every(Boolean)) return { roles, task: staffingTask(rest.slice(head.length)) };
   }
   // Allow both “招个文案高手，写三条标题” and “招个文案高手写三条标题”.
   for (let i = Math.min(head.length, 24); i > 0; i--) {
-    if (i < head.length && !/^(?:帮我|负责|来写|来做|做|设计|写|生成|撰写|给我|让[他她它])/.test(head.slice(i))) continue;
+    if (i < head.length && !/^(?:帮我|负责|来写|来做|做|设计|写|生成|撰写|给我|(?:并)?(?:让|由)[他她它])/.test(head.slice(i))) continue;
     if (/(?:和|以及|与)一?[名个位]/.test(head.slice(0, i))) continue;
     const specialty = specialtyFor(head.slice(0, i));
     if (!specialty) continue;
-    const task = rest.slice(i).replace(/^[\s，,。！!：:]+/, "").replace(/^(?:让|由)[他她它]/, "").trim();
-    return { specialty, task: /^(?:先|暂时)?(?:不要|不用|不)执行[。！!]*$/.test(task) ? "" : task };
+    return { specialty, task: staffingTask(rest.slice(i)) };
+  }
+  if (/^[\p{Script=Han}a-zA-Z0-9 ]{0,24}(?:机器人|智能体|团队成员|bot)吧?[。！!～~？?]*$/iu.test(rest)) {
+    return { clarify: true };
   }
 }
 

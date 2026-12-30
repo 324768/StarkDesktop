@@ -4284,8 +4284,9 @@ function registerIpc() {
     win.webContents.once("did-finish-load", reveal);
     win.once("ready-to-show", reveal);
     win.on("closed", () => {
+      if (skydiveOverlayWin !== win) return;
+      skydiveOverlayWin = null;
       freefallService.stopTask();
-      if (skydiveOverlayWin === win) skydiveOverlayWin = null;
       notifySkydiveStatus();
     });
 
@@ -4321,26 +4322,28 @@ function registerIpc() {
   }
 
   function syncSkydiveShortcut(skydiveCfg) {
-    if (registeredSkydiveShortcut) {
-      try {
-        globalShortcut.unregister(registeredSkydiveShortcut);
-      } catch {}
-      registeredSkydiveShortcut = null;
-    }
     const raw = String(skydiveCfg?.hotkey || "none").trim();
-    if (!raw || raw === "none") return { ok: true };
+    const next = raw && raw !== "none" ? raw : null;
+    const previous = registeredSkydiveShortcut;
+    if (previous === next) return { ok: true };
+    const failure = { ok: false, hotkey: raw, error: "快捷键无效或已被占用，请换一个组合。" };
+    let added = false;
     try {
-      const ok = globalShortcut.register(raw, () => {
-        if (isFreediveActive()) {
-          closeSkydiveOverlay();
-        } else {
-          openSkydiveOverlay();
-        }
-      });
-      if (ok) registeredSkydiveShortcut = raw;
-      return { ok, hotkey: raw };
+      if (next) {
+        added = globalShortcut.register(next, () => {
+          if (isFreediveActive()) closeSkydiveOverlay();
+          else openSkydiveOverlay();
+        });
+        if (!added) return failure;
+      }
+      if (previous) globalShortcut.unregister(previous);
+      registeredSkydiveShortcut = next;
+      return { ok: true, hotkey: raw };
     } catch {
-      return { ok: false, hotkey: raw };
+      if (added) {
+        try { globalShortcut.unregister(next); } catch {}
+      }
+      return failure;
     }
   }
 
@@ -4377,7 +4380,8 @@ function registerIpc() {
     return openSkydiveOverlay();
   });
   ipcMain.handle("skydive:sync-config", (_, skydiveCfg) => {
-    syncSkydiveShortcut(skydiveCfg);
+    const synced = syncSkydiveShortcut(skydiveCfg);
+    if (!synced.ok) return synced;
     pushFreediveSse("config-updated", skydiveCfg);
     if (skydiveOverlayWin && !skydiveOverlayWin.isDestroyed()) {
       skydiveOverlayWin.webContents.send("skydive:config-updated", skydiveCfg);
@@ -4402,7 +4406,7 @@ function registerIpc() {
   });
   ipcMain.handle("skydive:install-update", async () => executeFreediveInstallUpdate());
   ipcMain.handle("skydive:run-task", (_, text) => executeFreediveTask(text));
-  ipcMain.handle("skydive:confirm-response", (_, allow) => freefallService.respondConfirm(Boolean(allow)));
+  ipcMain.handle("skydive:confirm-response", (_, allow, confirmationId) => freefallService.respondConfirm(allow === true, confirmationId));
   ipcMain.handle("skydive:stop-task", () => {
     const res = freefallService.stopTask();
     notifySkydiveStatus();

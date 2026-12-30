@@ -22,7 +22,7 @@ export interface BotPromptAction {
 }
 const specialties = [
   { aliases: ["写文案高手", "文案高手", "写手"], shortName: "文案", existing: /文案|写手|copywriter|\bwriter\b/i },
-  { aliases: ["程序员", "开发工程师"], existing: /程序员|开发工程师|\bcoder\b/i },
+  { aliases: ["程序员", "开发工程师", "代码高手", "编程高手"], existing: /程序员|开发工程师|软件工程师|(?:代码|编程)(?:高手|专家)|\bcoder\b/i },
   { aliases: ["研究员"], existing: /研究员|研究助手|\bresearcher\b/i },
   { aliases: ["审查员", "代码审查员"], existing: /审查员|代码审查|\breviewer\b/i },
 ];
@@ -34,9 +34,10 @@ function missingSpecialties(members: BotProfile[]) {
 }
 
 function staffingSuffix(tail: string, members: BotProfile[]) {
-  const match = /^招募(一?[个位名]|一)?(.*)$/.exec(tail);
+  const match = /^招(?:募|聘)(一?[个位名]|一)?(.*)$/.exec(tail);
   if (!match) return "";
   const [, quantity, role] = match;
+  if (tail.startsWith("招聘") && (!quantity || !role)) return "";
   const label = missingSpecialties(members).flatMap(item => item.aliases).find(name => name.startsWith(role));
   if (!label || label === role) return "";
   const classifier = quantity === "一" ? "个" : quantity || role ? "" : "一个";
@@ -211,7 +212,7 @@ function completePrompt({ text, messages, bot, group, members }: SuggestionConte
   const intro = /^(?:请你?|麻烦你?)?(让[他她它])?(?:帮我|给我|为我|我想)?\s*/.exec(fragment)!;
   if (intro[1] && !worker) return "";
   const tail = fragment.slice(intro[0].length);
-  if (chief && !mention && !intro[1] && tail.startsWith("招募")) {
+  if (chief && !mention && !intro[1] && /^招[募聘]/.test(tail)) {
     const staff = staffingSuffix(tail, visible);
     return staff ? text + staff : "";
   }

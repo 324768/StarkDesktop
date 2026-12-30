@@ -37,6 +37,26 @@ test("built-ins do not need a provider and arbitrary paths cannot be launched", 
   assert.equal(requests.length, 0);
 });
 
+test("short Chinese questions, keys and scrolling stay local with explicit target approval", async () => {
+  const { options, calls, prompts } = fixture();
+  const local = text => runInstruction({ ...options, planner: null, text });
+  assert.match(await local("请问现在几点了？"), /\d+:\d+/);
+  assert.equal(await local("请帮我看看当前有哪些窗口？"), win.title);
+  for (const [text, value] of [["在记事本里按下回车键", "enter"], ["在记事本按 Ctrl + F", "ctrl+f"],
+    ["在记事本中按左方向键", "left"], ["在记事本向下滚动", "down"], ["在记事本里往上滚动", "up"]]) {
+    assert.equal(await local(text), "OK");
+    assert.equal(calls.at(-1).key || calls.at(-1).direction, value);
+    assert.equal(calls.at(-1).hwnd, win.hwnd);
+    assert.match(prompts.at(-1), /测试 - 记事本/);
+  }
+  assert.equal(prompts.length, 5);
+  for (const s of ["在记事本按Alt+F4", "在记事本输入你好，然后按回车", "切换到记事本并输入你好",
+    "在记事本点击查找然后输入“关键词”", "按下回车键"]) {
+    assert.equal(localCommand(s), null);
+  }
+  assert.equal(localCommand("在记事本输入“你好，然后按回车”").text, "“你好，然后按回车”");
+});
+
 test("an ambiguous target is never used", async () => {
   const { options } = fixture();
   options.execute = async () => ({ windows: [win, { hwnd: "25", title: "示例 - 记事本" }] });
@@ -146,6 +166,48 @@ test("a refusal blocks querying titles, reusing a stale confirmation, and input"
   assert.deepEqual(calls.map(a => a.op), ["windows"]);
 });
 
+test("50 consecutive approvals, cancellations and refusals cannot authorize a later task", async () => {
+  const { options, calls } = fixture();
+  const closed = new Set();
+  const engine = createWindowsEngine({ isAvailable: () => true, execute: options.execute,
+    closeReaders: signal => closed.add(signal) });
+  let previous, allowed = 0;
+  for (let i = 0; i < 50; i++) {
+    const events = [];
+    const task = { text: "在记事本里输入编号" + i, onEvent: e => events.push(e) };
+    assert.ok(engine.runTask(task).ok);
+    await tick();
+    const { prompt, confirmationId } = events.at(-1);
+    assert.ok(confirmationId);
+    assert.notEqual(confirmationId, previous);
+    assert.deepEqual(engine.getStatus().pendingConfirmation, { prompt, confirmationId });
+    assert.equal(engine.respondConfirm(true, previous).ok, false);
+    assert.equal(engine.respondConfirm(true).ok, false);
+    if (i % 3 === 0) assert.ok(engine.stopTask().stopped);
+    else {
+      const allow = i % 3 === 1;
+      assert.ok(engine.respondConfirm(allow, confirmationId).ok);
+      if (allow) allowed++;
+    }
+    assert.equal(engine.respondConfirm(true, confirmationId).ok, false);
+    await tick();
+    assert.equal(engine.getStatus().pendingConfirmation, undefined);
+    assert.equal(events.filter(e => e.type === "exit").length, 1);
+    assert.equal(closed.size, i + 1);
+    assert.equal(calls.filter(a => a.op === "type").length, allowed);
+    previous = confirmationId;
+  }
+});
+
+test("an unavailable explicit DeepSeek selection never falls through to an unrelated provider", async () => {
+  const engine = createWindowsEngine({ isAvailable: () => true });
+  const events = [];
+  engine.runTask({ text: "执行测试任务", skydiveCfg: { windowsProvider: "deepseek" },
+    onEvent: e => events.push(e) });
+  await tick();
+  assert.match(events.at(-1).error, /DeepSeek/);
+});
+
 test("switch providers on rate limit only with consent and before observing the desktop", async () => {
   const { options, prompts } = fixture();
   const limited = () => { throw Object.assign(new Error("限流"), { status: 429 }); };
@@ -180,6 +242,10 @@ test("each provider protocol uses its selected local route without exposing seal
     });
     const signal = new AbortController().signal;
     assert.deepEqual(await planner.next({}, signal), { op: "windows" });
+    if (backend === "chat_completions") payload.choices[0].finish_reason = "length";
+    if (backend === "messages") payload.stop_reason = "max_tokens";
+    if (backend === "responses") payload.status = "incomplete";
+    await assert.rejects(planner.next({}, signal), /完整/);
     proxy.routes.clear();
     await assert.rejects(planner.next({}, signal), /变更/);
   }

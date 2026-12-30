@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { ChiefService } = require("../electron/chief-service.cjs");
+const { staffingRequest } = require("../electron/chief-staffing.cjs");
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "stark-assignment-"));
@@ -48,6 +49,89 @@ test("a request for a writer works even with only Chief, creates once and routes
   assert.match(f.turns[0].text, /给咖啡写三条标题/);
   assert.equal(reply.botId, writer.id);
   assert.equal(reply.text, "Evidence");
+});
+
+test("招聘一个代码高手 is a local team action, including repeated and equivalent requests", async t => {
+  const f = fixture(t);
+  const first = await f.run("帮我招聘一个代码高手");
+  const coder = f.roster().find(b => b.name === "代码高手");
+  assert.ok(coder);
+  assert.equal(first.staffedBotId, coder.id);
+  assert.equal(coder.modelId, "deepseek-flash");
+  assert.equal(coder.approvalMode, "ask");
+  for (const instruction of ["帮我招聘一个代码高手", "请帮我招募一个程序员", "给我招个编程高手吧"]) {
+    assert.equal((await f.run(instruction)).staffedBotId, coder.id);
+  }
+  assert.equal(f.roster().length, 3);
+  assert.equal(f.turns.length, 0);
+  assert.equal(f.plans.length, 0);
+  assert.equal((await f.run("写一个 Python 函数")).botId, coder.id);
+  assert.equal(f.turns.length, 1);
+});
+
+test("recruiting language about a real job or a post does not create a bot", async t => {
+  const f = fixture(t);
+  for (const text of ["帮我招聘一个代码高手，月薪一万", "招聘一位程序员，要求全职", "招聘一个代码高手，工作地点北京", "帮我招聘一个代码高手的招聘启事", "帮我招聘一名兼职设计师"]) {
+    await f.run(text);
+  }
+  assert.equal(f.roster().length, 2);
+});
+
+test("courtesy, team scope and hold instructions recruit without invoking any model", async t => {
+  const f = fixture(t);
+  for (const text of [
+    "帮忙招聘一个代码高手～", "请帮我招聘一个代码高手到团队里", "帮我招聘一个代码高手，谢谢。",
+    "帮我招聘一个代码高手，先别执行", "帮我招聘一个代码高手，不要跑命令",
+    "请帮我招聘一个代码高手，暂时不要执行任务", "帮我招聘一个 代码 高手，先待命，谢谢",
+    "＠Chief 请帮忙招聘一位写代码的高手吧！", "帮我招聘一个代码高手，先不要运行任何命令。",
+    "帮我招聘一个代码高手？", "帮我招聘一个代码高手谢谢", "招聘一个代码高手，先不用做任何事",
+  ]) {
+    const reply = await f.run(text);
+    assert.equal(reply.staffedBotId, f.roster().find(b => b.name === "代码高手")?.id, text);
+    assert.ok(reply.staffedBotId, text);
+    assert.equal(f.plans.length + f.turns.length, 0, text);
+  }
+  assert.equal(f.roster().length, 3);
+  await f.run("招聘一个代码高手和一个数据分析师，先不要执行");
+  await f.run("帮我招聘一个代码高手和一个数据分析师，辛苦了。");
+  assert.equal(f.roster().length, 4);
+  assert.equal(f.plans.length + f.turns.length, 0);
+});
+
+test("experience, workplace and pay details belong to real hiring, and recruiting materials remain ordinary tasks", () => {
+  for (const text of [
+    "招聘一名程序员，要求3年以上经验", "帮我招聘一个代码高手，深圳上班",
+    "招聘代码高手，15K-20K", "招聘一名设计师，三年设计经验", "帮我招一个后端工程师，需到岗",
+    "招聘程序员，双休", "帮我招聘一个代码高手，待遇面议", "帮我招聘一个代码高手，薪水两万",
+    "帮我招聘一个代码高手的广告", "招聘文案怎么写", "招聘一名程序员需要多少钱？",
+    "写个招聘代码高手的帖子", "帮我创建一个活动策划方案", "安排一次技术评审",
+  ]) assert.equal(staffingRequest(text), undefined, text);
+});
+
+test("an explicit task still reaches the programmer and keeps constraints on the work", async t => {
+  const f = fixture(t);
+  for (const [text, task] of [
+    ["招聘一个代码高手并让他优化下面的代码", "优化下面的代码"],
+    ["帮我招聘一个代码高手，写个转换函数，不要运行命令", "写个转换函数，不要运行命令"],
+    ["招个代码高手，先不要跑命令，只给我实现思路", "先不要跑命令，只给我实现思路"],
+  ]) {
+    const reply = await f.run(text);
+    assert.equal(reply.botName, "代码高手", text);
+    assert.equal(f.turns.at(-1).text, "[CHIEF_ASSIGNMENT]\n" + task);
+    assert.equal(f.plans.length, 0);
+  }
+});
+
+test("an incomplete explicit bot request asks locally instead of invoking a coding agent", async t => {
+  const f = fixture(t);
+  for (const text of ["帮我招募一个机器人", "帮我创建一个 AI 机器人", "招聘一个会做动画的机器人"]) {
+    assert.deepEqual(staffingRequest(text), { clarify: true }, text);
+    const reply = await f.run(text);
+    assert.ok(reply.text && !reply.error, text);
+  }
+  assert.equal(f.roster().length, 2);
+  assert.equal(f.plans.length + f.turns.length, 0);
+  assert.equal(staffingRequest("帮我创建一个机器人聊天页面"), undefined);
 });
 
 test("reuse the actual copywriter rather than the generalist without overwriting their profile", async t => {

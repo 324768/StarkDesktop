@@ -1,4 +1,5 @@
 const { setTimeout: wait } = require("node:timers/promises");
+const { randomUUID } = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
 const native = require("./freedive-native.cjs");
 const { createPlanner, deepSeekPlanner } = require("./freedive-planner.cjs");
@@ -11,20 +12,39 @@ const APPS = {
 const label = s => String(s).replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, " ");
 const cancelError = () => new Error("已停止");
 
+const keyNames = new Map(Object.entries({
+  回车: "enter", 换行: "enter", 制表: "tab", 退出: "escape", esc: "escape", 退格: "backspace",
+  上: "up", 下: "down", 左: "left", 右: "right",
+}));
+
 function localCommand(text) {
-  const line = text.replace(/^(?:请帮我|请|帮我)\s*/, "");
+  const line = text.trim().replace(/^(?:请问|请帮我|请|帮我)\s*/, "");
   const ask = line.replace(/[。！!？?]$/, "");
   if (/^(?:现在几点(?:了)?|当前时间|今天几号|今天星期几|日期|时间|time|date)$/i.test(ask)) return { op: "time" };
-  if (/^(?:(?:列出|查看|显示)(?:当前|所有|全部)?窗口(?:列表)?|窗口列表|list windows)$/i.test(ask)) return { op: "windows" };
+  if (/^(?:(?:列出|查看|显示|看看)?(?:当前|现在)?(?:所有|全部|有哪些)?窗口(?:列表)?|list windows)$/i.test(ask)) return { op: "windows" };
   const open = ask.match(/^(?:打开|启动|运行|open\s+)\s*(.+)$/i);
   if (open) {
     const app = Object.keys(APPS).find(key => APPS[key].some(n => n.toLowerCase() === open[1].toLowerCase()));
     if (app) return { op: "open", app };
   }
+  // Do not silently type the remaining steps of a multi-action instruction.
+  const compound = /(?:然后|接着|之后|再|并且?|[，,。；;])\s*(?:请|帮我)?(?:按|点击|输入|打开|关闭|切换|滚动|保存|发送|提交)/;
+  const type = line.match(/^(?:在|向)\s*(.{1,100}?)\s*(?:中|里)?输入[：: ]*\s*(.+)$/);
+  if (type && (!compound.test(line) ||
+      (/^(?:“[^”]*”|"[^"]*")$/.test(type[2]) && !compound.test(line.slice(0, -type[2].length))))) {
+    return { op: "type", target: type[1], text: type[2] };
+  }
+  if (compound.test(line)) return null;
   const focus = ask.match(/^(?:切换到|切换至|激活窗口)\s*(.+)$/);
   if (focus) return { op: "focus", target: focus[1] };
-  const type = line.match(/^(?:在|向)\s*(.{1,100}?)\s*(?:中|里)?输入[：: ]*\s*(.+)$/);
-  if (type) return { op: "type", target: type[1], text: type[2] };
+  const press = ask.match(/^在\s*(.{1,100}?)\s*(?:中|里)?按(?:下)?\s*(.+)$/);
+  if (press) {
+    const alias = press[2].toLowerCase().replace(/\s+/g, "").replace(/(?:方向)?键$/, "");
+    const key = keyNames.get(alias) || alias;
+    if (native.validKey(key)) return { op: "key", target: press[1], key };
+  }
+  const scroll = ask.match(/^在\s*(.{1,100}?)\s*(?:中|里)?(?:向|往)(上|下)滚动$/);
+  if (scroll) return { op: "scroll", target: scroll[1], direction: scroll[2] === "上" ? "up" : "down" };
   const click = ask.match(/^在\s*(.{1,100}?)\s*(?:中|里)?点击\s*(.+)$/);
   if (click) return { op: "click", target: click[1], name: click[2] };
   const inspect = ask.match(/^(?:列出|查看)(.+?)的控件$/);
@@ -168,12 +188,14 @@ function createWindowsEngine(adapter = native) {
       repo: "Stark Desktop", repoUrl: "", appPath: null, installedVersion: installed ? "内置" : null,
       latestVersion: null, latestTag: null, releaseUrl: "", publishedAt: null, lastCheckedAt: null,
       hasUpdate: false, updating: false, runningTask: !!current,
+      pendingConfirmation: current?.pendingConfirmation && { ...current.pendingConfirmation },
       error: installed ? undefined : "找不到 Windows PowerShell 或内置组件。",
     };
   }
   function finish(task, event) {
     if (current !== task) return;
     current = null;
+    adapter.closeReaders?.(task.controller.signal);
     task.resolve?.(false);
     task.onEvent({ type: "exit", ...event });
   }
@@ -196,7 +218,8 @@ function createWindowsEngine(adapter = native) {
           /^https:\/\/api\.deepseek\.com(?:\/v1)?\/?$/i.test(active.baseUrl);
         const hasDeepSeek = providerStore?.providers?.some(p => p.kind === "deepseek" || p.quickId === "deepseek");
         const local = localCommand(instruction);
-        const planner = local ? null : useDeepSeek && deepSeekBot
+        if (!local && useDeepSeek && !deepSeekBot) throw new Error("DeepSeek 服务未就绪，请检查模型提供商配置。");
+        const planner = local ? null : useDeepSeek
           ? await deepSeekPlanner(deepSeekBot) : createPlanner(providerStore, providerProxy);
         const reply = await runInstruction({
           text: instruction, cfg: skydiveCfg, signal: task.controller.signal,
@@ -206,7 +229,8 @@ function createWindowsEngine(adapter = native) {
           log: line => { if (current === task) onEvent({ type: "log", line }); },
           confirm: prompt => new Promise(resolve => {
             task.resolve = resolve;
-            onEvent({ type: "confirm", prompt });
+            task.pendingConfirmation = { prompt, confirmationId: randomUUID() };
+            onEvent({ type: "confirm", ...task.pendingConfirmation });
           }),
         });
         finish(task, { code: 0, reply });
@@ -216,10 +240,13 @@ function createWindowsEngine(adapter = native) {
     });
     return { ok: true };
   }
-  function respondConfirm(allow) {
-    if (!current?.resolve) return { ok: false };
+  function respondConfirm(allow, confirmationId) {
+    if (!current?.resolve || !confirmationId || current.pendingConfirmation?.confirmationId !== confirmationId) {
+      return { ok: false };
+    }
     const resolve = current.resolve;
     current.resolve = null;
+    current.pendingConfirmation = undefined;
     resolve(allow === true);
     return { ok: true };
   }

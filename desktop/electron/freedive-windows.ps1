@@ -1,13 +1,14 @@
 # Windows PowerShell 5.1. The caller supplies only JSON over stdin, never code.
+param([switch]$ReadOnly)
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$request = [Console]::ReadLine() | ConvertFrom-Json
+if (!$ReadOnly) { $request = [Console]::ReadLine() | ConvertFrom-Json }
 
 function Write-Result($data) {
     [Console]::WriteLine((ConvertTo-Json -InputObject $data -Depth 5 -Compress))
 }
 
-if ($request.op -eq 'open') {
+if (!$ReadOnly -and $request.op -eq 'open') {
     try {
         $target = switch -CaseSensitive ($request.app) {
             'calculator' { "$env:SystemRoot\System32\calc.exe" }
@@ -215,7 +216,7 @@ public static class Freedive {
         uint flags = (vk == 0 ? 4U : (vk >= 0x25 && vk <= 0x28 ? 1U : 0U)) | (up ? 2U : 0U);
         return new INPUT { kind = 1, keyboard = new KEYBDINPUT { vk = vk, scan = scan, flags = flags } };
     }
-    static void CheckInput(IntPtr h, bool typing) {
+    static AutomationElement CheckInput(IntPtr h, bool typing) {
         var input = AutomationElement.FocusedElement;
         var root = AutomationElement.FromHandle(h);
         if (input == null || !input.Current.IsEnabled) throw new Exception("input");
@@ -226,7 +227,7 @@ public static class Freedive {
         for (int n = 0; n < 60 && el != null; n++, el = TreeWalker.RawViewWalker.GetParent(el)) {
             if (el.Current.IsPassword) throw new Exception("input");
             if (Automation.Compare(root, el)) {
-                if (input.Current.HasKeyboardFocus && !input.Current.IsPassword) return;
+                if (input.Current.HasKeyboardFocus && !input.Current.IsPassword) return input;
                 break;
             }
         }
@@ -254,18 +255,34 @@ public static class Freedive {
             records.Add(Stroke(vk, 0, true));
             if (ctrl) records.Add(Stroke(17, 0, true));
         }
-        CheckInput(h, key == "");
-        foreach (var vk in new int[] { 16, 17, 18, 91, 92 }) {
-            if (GetAsyncKeyState(vk) < 0) throw new Exception("busy");
+        var original = CheckInput(h, key == "");
+        // A user shortcut may still be winding down. Never release physical
+        // keys or retry SendInput, and never follow focus into another field.
+        if (ModifiersDown()) {
+            for (int n = 0; n < 20 && ModifiersDown(); n++) {
+                Thread.Sleep(25);
+                CheckFocus(h);
+            }
+            if (ModifiersDown()) throw new Exception("busy");
+            if (!Automation.Compare(original, CheckInput(h, key == ""))) throw new Exception("input");
         }
         CheckFocus(h);
+        if (ModifiersDown()) throw new Exception("busy");
         if (SendInput((uint)records.Count, records.ToArray(), Marshal.SizeOf(typeof(INPUT))) != records.Count)
             throw new Exception("blocked");
+    }
+    static bool ModifiersDown() {
+        foreach (int vk in new int[] { 16, 17, 18, 91, 92 }) {
+            if (GetAsyncKeyState(vk) < 0) return true;
+        }
+        return false;
     }
 }
 '@
 
-try {
+function Invoke-FreediveAction($request) {
+  try {
+    if ($ReadOnly -and $request.op -cnotin @('windows', 'inspect')) { throw 'invalid' }
     [Freedive]::HostPid = [uint32]$request.hostPid
     [Freedive]::ExpectedTitle = [string]$request.title
     $op = $request.op
@@ -286,8 +303,21 @@ try {
         }
         Write-Result $result
     }
-} catch {
+  } catch {
     $reason = $_.Exception.GetBaseException().Message
     if ($reason -notin @('window', 'focus', 'control', 'scroll', 'input', 'busy', 'blocked')) { $reason = 'runtime' }
     Write-Result @{ error = $reason }
+  } finally {
+    [Freedive]::ExpectedTitle = $null
+  }
+}
+
+if ($ReadOnly) {
+    # Reuse the compiled adapter, never a title, UIA element or observation.
+    while ($null -ne ($line = [Console]::ReadLine())) {
+        Invoke-FreediveAction (ConvertFrom-Json -InputObject $line)
+        $line = $null
+    }
+} else {
+    Invoke-FreediveAction $request
 }

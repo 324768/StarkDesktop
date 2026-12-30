@@ -468,9 +468,6 @@
 }
 
 @container (max-width: 410px) {
-  .sbot-suggestions:has(.sbot-quick-prompts) .sbot-suggestion span:first-child {
-    display: none;
-  }
   .sbot-quick-prompts .sbot-chip-btn {
     padding-inline: 6px;
   }
@@ -482,14 +479,13 @@
   }
 }
 
-.sbot-suggestion span:nth-child(2),
+.sbot-suggestion span,
 .sbot-mention-menu .menu-item :is(span, small) {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.sbot-suggestion span:first-child,
 .sbot-suggestion kbd,
 .sbot-mention-menu small {
   color: var(--text-muted);

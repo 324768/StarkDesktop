@@ -2,7 +2,7 @@
 // that mentions writing, analysis and coding is not a dedicated specialist.
 const skills = {
   writing: /文案|写手|撰稿人|内容编辑|\b(?:copywriter|writer)\b/i,
-  code: /开发工程师|软件工程师|程序员|前端开发|后端开发|\b(?:coder|developer|software engineer)\b/i,
+  code: /开发工程师|软件工程师|程序员|(?:代码|编程)(?:高手|专家)|前端开发|后端开发|\b(?:coder|developer|software engineer)\b/i,
   analysis: /数据分析|商业分析师|运营分析师|销售分析师|\banalyst\b/i,
   research: /研究员|调研员|研究助[手理]|资料检索|市场调研|\bresearcher\b/i,
 };

@@ -52,6 +52,11 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
   const [engine, setEngine] = useState<FreefallEngineStatus | null>(null);
   const [statusError, setStatusError] = useState(false);
   const windows = engine?.platform === "win32";
+  const statusRequest = useRef(0);
+  const openingRef = useRef(false);
+  const [opening, setOpening] = useState(false);
+  const savingRef = useRef(false);
+  const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [progressText, setProgressText] = useState<string>("");
@@ -71,7 +76,10 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
   }, []);
 
   const refreshStatus = useCallback(async () => {
+    const request = ++statusRequest.current;
+    setStatusError(false);
     const res = await window.stark.skydiveStatus().catch(() => null);
+    if (request !== statusRequest.current) return;
     setStatusError(!res?.engine);
     if (res) {
       setEngine(res.engine || null);
@@ -81,7 +89,11 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
   useEffect(() => {
     refreshStatus();
     const u1 = window.stark.onSkydiveStatus?.((payload) => {
-      if (payload?.engine) setEngine(payload.engine);
+      if (payload?.engine) {
+        ++statusRequest.current;
+        setStatusError(false);
+        setEngine(payload.engine);
+      }
     });
     const u2 = window.stark.onSkydiveUpdateProgress?.((prog) => {
       if (prog?.message) setProgressText(prog.message);
@@ -93,6 +105,7 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
       }
     });
     return () => {
+      ++statusRequest.current;
       u1?.();
       u2?.();
     };
@@ -105,10 +118,13 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
   useEffect(() => {
     if (openMenu === "none") return;
     const onDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpenMenu("none");
+      const menu = rootRef.current?.querySelector('[data-freedive-menu="open"]');
+      if (!menu?.contains(e.target as Node)) setOpenMenu("none");
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenMenu("none");
+      if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
+      rootRef.current?.querySelector<HTMLButtonElement>('[data-freedive-menu="open"] > button')?.focus();
+      setOpenMenu("none");
     };
     document.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
@@ -119,13 +135,49 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
   }, [openMenu]);
 
   const updateSkydive = useCallback(
-    (patch: Partial<SkydiveConfig>) => {
+    async (patch: Partial<SkydiveConfig>) => {
+      if (savingRef.current) return false;
+      savingRef.current = true;
+      setSaving(true);
       const next: SkydiveConfig = { ...cfg, ...patch };
-      onUpdateState({ skydive: next });
-      window.stark.skydiveSyncConfig?.(next).catch(() => {});
+      try {
+        // Do not persist a hotkey the OS refused to register.
+        const result = await window.stark.skydiveSyncConfig(next).catch(() => null);
+        if (!result?.ok) {
+          onShowToast?.(result?.error || (patch.hotkey
+            ? t("无法注册快捷键，请换用其他组合。")
+            : t("无法同步 Freedive 设置，请重试。")));
+          return false;
+        }
+        await onUpdateState({ skydive: next });
+        return true;
+      } catch {
+        // App updates its view optimistically. Restore both the view and shortcut
+        // when the desktop state write fails.
+        await window.stark.skydiveSyncConfig(cfg).catch(() => {});
+        try { await onUpdateState({ skydive: cfg }); } catch {}
+        onShowToast?.(t("无法保存 Freedive 设置，请重试。"));
+        return false;
+      } finally {
+        savingRef.current = false;
+        setSaving(false);
+      }
     },
-    [cfg, onUpdateState]
+    [cfg, onUpdateState, onShowToast, t]
   );
+
+  const openFreedive = async () => {
+    if (openingRef.current) return;
+    openingRef.current = true;
+    setOpening(true);
+    try {
+      const result = await window.stark.skydiveToggle(true).catch(() => null);
+      if (!result?.ok) onShowToast?.(t("无法打开 Freedive"));
+    } finally {
+      openingRef.current = false;
+      setOpening(false);
+    }
+  };
 
   const renderSelect = <T extends string>(
     menuId: string,
@@ -136,10 +188,13 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
     const cur = options.find((o) => o.value === value) || options[0];
     const isOpen = openMenu === menuId;
     return (
-      <div className="popover-anchor">
+      <div className="popover-anchor" data-freedive-menu={isOpen ? "open" : undefined}>
         <button
           type="button"
           className={`notif-pill-btn ${isOpen ? "open" : ""}`}
+          aria-expanded={isOpen}
+          aria-haspopup="listbox"
+          disabled={saving}
           onClick={() => setOpenMenu(isOpen ? "none" : menuId)}
         >
           <span>{cur.label}</span>
@@ -331,7 +386,7 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
       {windows && (
         <>
           <div className="settings-row-line">
-            <div>
+            <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
               <div className="settings-row-label">
                 {t("Windows 内置引擎")}{" "}
                 <span className={`skydive-engine-badge ${engine.brainReady ? "ok" : "warn"}`}>
@@ -342,10 +397,8 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
                 {engine.error || t("支持打开应用、查看窗口和操作可识别的控件。点击和输入前会请你确认。")}
               </div>
             </div>
-            <button type="button" className="btn-secondary" onClick={async () => {
-              const result = await window.stark.skydiveToggle(true).catch(() => null);
-              if (!result?.ok) onShowToast?.(t("无法打开 Freedive"));
-            }}>{t("打开 Freedive")}</button>
+            <button type="button" className="btn-secondary" onClick={openFreedive} disabled={opening}
+              aria-busy={opening}>{t("打开 Freedive")}</button>
           </div>
           <div className="settings-row-line">
             <div>
@@ -417,7 +470,7 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
       </div>
 
       <div className="settings-row-line notif-last-row">
-        <div>
+        <div style={{ minWidth: 0 }}>
           <div className="settings-row-label">{windows ? t("自定义指令") : t("Custom instructions")}</div>
           {cfg.customInstructions.trim() && (
             <div className="settings-row-desc" style={{ maxWidth: 460, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -428,6 +481,7 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
         <button
           type="button"
           className="voice-soft-pill"
+          disabled={saving}
           onClick={() => {
             setCustomDraft(cfg.customInstructions || "");
             setCustomModalOpen(true);
@@ -781,11 +835,17 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
 
       {/* Custom Instructions Modal */}
       {customModalOpen && (
-        <div className="voice-modal-overlay" onClick={() => setCustomModalOpen(false)}>
-          <div className="voice-modal-card" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+        <div className="voice-modal-overlay" onClick={() => { if (!saving) setCustomModalOpen(false); }}
+          onKeyDown={(e) => {
+            if (e.key !== "Escape" || e.nativeEvent.isComposing || e.keyCode === 229) return;
+            e.stopPropagation();
+            if (!saving) setCustomModalOpen(false);
+          }}>
+          <div className="voice-modal-card" role="dialog" aria-modal="true" aria-labelledby="freedive-instructions"
+            style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
             <div className="voice-modal-header">
-              <div className="voice-modal-title">{windows ? t("自定义指令") : t("Custom instructions")}</div>
-              <button type="button" className="icon-btn" onClick={() => setCustomModalOpen(false)}>
+              <div id="freedive-instructions" className="voice-modal-title">{windows ? t("自定义指令") : t("Custom instructions")}</div>
+              <button type="button" className="icon-btn" aria-label={t("关闭")} disabled={saving} onClick={() => setCustomModalOpen(false)}>
                 <X size={16} />
               </button>
             </div>
@@ -796,6 +856,8 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
             </p>
             <textarea
               autoFocus
+              disabled={saving}
+              aria-labelledby="freedive-instructions"
               className="codex-settings-textarea"
               rows={6}
               placeholder={t("例如：默认使用中文回复；涉及发送消息或删除文件前先停下来确认...")}
@@ -803,14 +865,15 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
               onChange={(e) => setCustomDraft(e.target.value)}
             />
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
-              <button type="button" className="btn-secondary" onClick={() => setCustomModalOpen(false)}>
+              <button type="button" className="btn-secondary" disabled={saving} onClick={() => setCustomModalOpen(false)}>
                 {t("取消")}
               </button>
               <button
                 type="button"
                 className="btn-primary"
-                onClick={() => {
-                  updateSkydive({ customInstructions: customDraft });
+                disabled={saving}
+                onClick={async () => {
+                  if (!await updateSkydive({ customInstructions: customDraft })) return;
                   setCustomModalOpen(false);
                   onShowToast?.(t("已保存 Freedive 自定义指令"));
                 }}

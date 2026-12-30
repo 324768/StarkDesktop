@@ -162,7 +162,6 @@ export function BotComposerInput({
         <div className="sbot-suggestions">
           <button type="button" className="sbot-suggestion" aria-keyshortcuts="Tab" title={suggestion}
             onClick={() => fill(suggestion)}>
-            <span>猜我想问</span>
             <span>{suggestion}</span>
             <kbd>Tab</kbd>
           </button>

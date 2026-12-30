@@ -504,6 +504,7 @@ export interface FreefallEngineStatus {
   hasUpdate: boolean;
   updating: boolean;
   runningTask: boolean;
+  pendingConfirmation?: { prompt: string; confirmationId: string };
   readiness?: any;
   starkAppPath?: string | null;
   permissions?: {
@@ -1698,13 +1699,13 @@ declare global {
 
       skydiveStatus: () => Promise<SkydiveStatusPayload>;
       skydiveToggle: (forceState?: boolean) => Promise<{ ok: boolean; active: boolean }>;
-      skydiveSyncConfig: (cfg: Partial<SkydiveConfig>) => Promise<{ ok: boolean }>;
+      skydiveSyncConfig: (cfg: Partial<SkydiveConfig>) => Promise<{ ok: boolean; error?: string }>;
       skydiveGetBounds: () => Promise<{ x: number; y: number; width: number; height: number } | null>;
       skydiveMoveOverlay: (x: number, y: number) => void;
       skydiveCheckUpdate: () => Promise<{ ok: boolean } & FreefallEngineStatus>;
       skydiveInstallUpdate: () => Promise<{ ok: boolean } & FreefallEngineStatus>;
       skydiveRunTask: (text: string) => Promise<{ ok: boolean; pid?: number; notInstalled?: boolean; error?: string }>;
-      skydiveConfirmResponse: (allow: boolean) => Promise<{ ok: boolean }>;
+      skydiveConfirmResponse: (allow: boolean, confirmationId?: string) => Promise<{ ok: boolean }>;
       skydiveSetFocusable?: (enabled: boolean) => Promise<{ ok: boolean }>;
       skydiveStopTask: () => Promise<{ ok: boolean; stopped?: boolean }>;
       skydiveClearMemory: () => Promise<{ ok: boolean; cleared: number }>;
@@ -1752,7 +1753,7 @@ declare global {
       onSkydiveStatus: (cb: (payload: SkydiveStatusPayload) => void) => () => void;
       onSkydiveConfigUpdated: (cb: (cfg: Partial<SkydiveConfig>) => void) => () => void;
       onSkydiveUpdateProgress: (cb: (prog: { stage: string; message: string }) => void) => () => void;
-      onSkydiveTaskEvent: (cb: (ev: { type: "log" | "step" | "say" | "confirm" | "cursor-state" | "exit"; state?: string; status?: string; step?: string; stream?: string; line?: string; text?: string; prompt?: string; code?: number; error?: string; errorKind?: string; reply?: string; summary?: string }) => void) => () => void;
+      onSkydiveTaskEvent: (cb: (ev: { type: "log" | "step" | "say" | "confirm" | "cursor-state" | "exit"; state?: string; status?: string; step?: string; stream?: string; line?: string; text?: string; prompt?: string; confirmationId?: string; code?: number; error?: string; errorKind?: string; reply?: string; summary?: string }) => void) => () => void;
     };
   }
 }
