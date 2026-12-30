@@ -23,6 +23,20 @@ function runGit(cwd, args, timeoutMs = 15000) {
   });
 }
 
+// Sidebar labels need only the current ref, even for a very large worktree.
+async function getBranchName(cwd) {
+  try {
+    const { stdout } = await runGit(cwd, [
+      "rev-parse", "--show-toplevel", "--abbrev-ref", "--verify", "--quiet", "HEAD",
+    ]);
+    return stdout.trim().split("\n").at(-1);
+  } catch (err) {
+    // Git prints the root before failing to resolve an unborn HEAD. Outside
+    // a worktree --show-toplevel fails first and produces no output.
+    return err.stdout?.trim() ? "HEAD" : "";
+  }
+}
+
 async function getRepoInfo(cwd) {
   try {
     const [rootRes, branchRes, commonRes, commitRes] = await Promise.all([
@@ -309,6 +323,7 @@ async function removeWorktree(cwd, worktreePath) {
 }
 
 module.exports = {
+  getBranchName,
   getRepoInfo,
   getStatusAndDiffs,
   getFileDiff,

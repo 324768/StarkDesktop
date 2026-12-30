@@ -60,15 +60,15 @@ function streamPlan(res, finish) {
 test("a 502 during planning retries the same model as a stream and executes each turn only once", async t => {
   const f = await fixture(t, (res, n) => n === 1 ? fail(res) : streamPlan(res, "stop"));
   const { message } = await f.chief.run(task);
-  assert.equal(message.text, "Summary");
+  assert.equal(message.text, "Analysis");
+  assert.equal(message.botId, "analyst");
   assert.deepEqual(f.requests.map(r => [r.path, r.model, r.stream]), [
     ["/v1/chat/completions", "selected", false], ["/v1/chat/completions", "selected", true],
   ]);
   assert.deepEqual(f.requests[1].messages, f.requests[0].messages);
   assert.ok(f.events.some(m => /重试/.test(m.progress)));
-  assert.equal(f.turns.length, 2);
+  assert.equal(f.turns.length, 1);
   assert.equal(f.turns[0], "[CHIEF_ASSIGNMENT]\n检查销量");
-  assert.match(f.turns[1], /Analysis/);
 });
 
 test("persistent gateway outage stops after the second response and reports no assignments", async t => {

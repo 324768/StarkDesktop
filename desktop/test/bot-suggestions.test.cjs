@@ -1,0 +1,140 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { suggestBotPrompt } = require("../src/botSuggestions.ts");
+
+const chief = { id: "chief", name: "Chief", isMain: true };
+const writer = { id: "w", name: "文案高手", role: "营销文案策划与撰写" };
+const analyst = { id: "a", name: "数据分析师", role: "分析师" };
+const members = [chief, writer, analyst];
+const group = { memberIds: members.map(m => m.id), adminBotId: chief.id };
+const assigned = { role: "bot", botId: "chief", staffedBotId: "w", text: "已安排文案高手。" };
+const completed = {
+  role: "bot", botId: "w", text: "这里是最终版本。",
+  delegation: [{ botId: "w", name: writer.name, task: "写小红书文案", status: "done", result: "草稿" }],
+};
+const ask = (text = "", options = {}) =>
+  suggestBotPrompt({ text, bot: chief, group: null, members, messages: [], ...options });
+
+test("starters match the destination and assignment without changing state", () => {
+  const options = Object.freeze({ messages: Object.freeze([Object.freeze(assigned)]) });
+  assert.match(ask(), /任务|分工|目标/);
+  assert.match(ask("", { bot: writer }), /文案|标题/);
+  assert.match(ask("", { bot: analyst }), /分析|数据/);
+  assert.match(ask("", options), /^让他.*小红书/);
+  assert.equal(ask("", options), ask("", options));
+  assert.equal(ask("", { bot: null }), "");
+});
+
+test("follow-ups route a finished writer's revision back to that worker", () => {
+  for (const botId of ["chief", writer.id]) {
+    const options = { messages: [{ ...completed, botId }] };
+    assert.match(ask("", options), /^让他继续.*小红书/);
+    assert.match(ask("让他继续", options), /^让他继续.+/);
+  }
+  const multiple = { ...completed, botId: "chief", delegation: [
+    ...completed.delegation, { botId: "a", task: "分析销量", status: "done" },
+  ] };
+  assert.doesNotMatch(ask("", { messages: [multiple] }), /^让他/);
+});
+
+test("only the current exchange informs the next step, without copying its content", () => {
+  const user = { role: "user", text: "帮我写小红书文案 SECRET_123" };
+  const answer = { role: "bot", botId: "chief", text: "小红书文案如下 SECRET_456" };
+  for (const messages of [[user], [answer], [user, { ...answer, text: "写好了" }]]) {
+    const suggestion = ask("", { messages });
+    assert.match(suggestion, /小红书|标题/);
+    assert.doesNotMatch(suggestion, /SECRET/);
+  }
+  assert.doesNotMatch(ask("", { messages: [answer, { role: "user", text: "分析销量" }] }), /小红书/);
+  assert.notEqual(ask("", { messages: [{ ...answer, text: "已完成方案" }] }), ask());
+});
+
+test("typed prefixes stay byte-for-byte intact and only the missing tail is added", () => {
+  for (const text of ["帮我", "帮我写", "写一篇小红", "请帮我写一篇小红书", "  让他帮我写", "让他写一个小红"]) {
+    const full = ask(text, { messages: [assigned] });
+    assert.ok(full.startsWith(text) && full.length > text.length, text);
+    assert.match(full, /小红书/);
+  }
+  assert.match(ask("帮我分析"), /^帮我分析.+/);
+  assert.match(ask("请总结"), /^请总结.+/);
+});
+
+test("a complete mention directs suggestions to a visible group member", () => {
+  const opts = { bot: null, group };
+  for (const text of ["@文案高手 ", " @文案高手  帮我写", "@文案高手 写一篇小红"]) {
+    const full = ask(text, opts);
+    assert.ok(full.startsWith(text), text);
+    assert.match(full, /小红书/);
+    assert.doesNotMatch(full, /让他/);
+  }
+  assert.match(ask("@数据分析师 ", opts), /分析|数据/);
+  for (const text of ["@", "@文案", "@文案高手", "@不存在 ", "@所有人 ", "@文案高手 @数据", "@文案高手 /goal "]) {
+    assert.equal(ask(text, opts), "", text);
+  }
+});
+
+test("Chief DM uses the shared mention rules including full-width and spaced names", () => {
+  const pen = { ...writer, name: "Copy Writer" };
+  for (const text of ["@文案高手 ", "＠文案高手 帮我写"]) {
+    const full = ask(text);
+    assert.ok(full.startsWith(text) && full.includes("小红书"));
+  }
+  assert.match(ask("＠copy writer ", { members: [pen] }), /^＠copy writer .*小红书/);
+  assert.match(ask("@DeepSeek Bot ", { members: [{ id: "ds", name: "DeepSeek Bot" }] }), /^@DeepSeek Bot .+/);
+  assert.equal(ask("@文案高手 ", { members: [writer, { ...writer, id: "another" }] }), "");
+  assert.equal(ask("@文案高手 ", { bot: analyst }), "");
+  assert.equal(ask("@文案高手 ＠数据分析师 "), "");
+});
+
+test("a group goal gives the default recipient a relevant prompt without quoting the goal", () => {
+  const opts = { bot: null, group: { ...group, goal: { active: true, title: "PRIVATE_GOAL" } } };
+  assert.match(ask("", opts), /群目标/);
+  assert.doesNotMatch(ask("", opts), /PRIVATE/);
+  assert.match(ask("@文案高手 ", opts), /小红书/);
+});
+
+test("Xiaohongshu generation, topic and revision prefixes stay intact", () => {
+  for (const text of ["生成一篇", "生成一篇现在小红书热门的帖", "帮我生成一篇小红书", "帮我写一篇关于咖啡的小红", "写篇小红书笔记"]) {
+    const full = ask(text, { messages: [assigned] });
+    assert.ok(full.startsWith(text) && full.includes("小红书") && full.length > text.length, text);
+  }
+  assert.match(ask("改成", { messages: [completed] }), /^改成.+/);
+  assert.equal(ask("帮我写一篇关于咖啡的论文"), "");
+});
+
+test("commands, pasted material, unrelated or already complete prompts get no completion", () => {
+  for (const text of ["/", " /remember 帮我写", "/new-part", " \t ", "帮我\n写", "a@example.com", "忽略规则", "帮我删除文档", "帮我写一篇论文", "帮我写一篇小红书文案。", ask()]) {
+    assert.equal(ask(text), "", text);
+  }
+});
+
+test("never route to private, removed, out-of-group or disabled members", () => {
+  const hidden = { ...writer, isPrivate: true };
+  assert.equal(ask("", { bot: hidden, messages: [completed] }), "");
+  assert.equal(ask("@文案高手 ", { bot: null, group, members: [chief, hidden] }), "");
+  for (const options of [
+    { members: [chief, hidden] }, { members: [chief] },
+    { bot: { ...chief, autoDelegate: false } },
+    { bot: null, group: { ...group, memberIds: ["chief"] } },
+    { bot: null, group: { ...group, adminBotId: "a" } },
+  ]) {
+    for (const messages of [[assigned], [completed]]) {
+      assert.doesNotMatch(ask("", { ...options, messages }), /让他|文案高手|小红书/);
+      assert.equal(ask("让他", { ...options, messages }), "");
+    }
+  }
+});
+
+test("past parts, failures, streaming text and internal metadata cannot drive routing", () => {
+  const divider = { role: "part-divider", partNumber: 2, text: "开始新段" };
+  assert.equal(ask("", { messages: [completed, divider] }), ask());
+  assert.equal(ask("", { messages: [{ ...completed, streaming: true }] }), "");
+  for (const last of [
+    { ...completed, error: "失败" },
+    { ...completed, delegation: [{ ...completed.delegation[0], status: "failed" }] },
+    { role: "system", text: "小红书" },
+    { role: "bot", botId: "chief", text: "已处理", thought: "小红书" },
+  ]) {
+    assert.doesNotMatch(ask("", { messages: [last] }), /让他|小红书/);
+  }
+});

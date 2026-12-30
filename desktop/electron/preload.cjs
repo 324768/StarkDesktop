@@ -148,6 +148,7 @@ contextBridge.exposeInMainWorld("stark", {
 
   // Git & Worktrees
   gitStatus: (cwd) => ipcRenderer.invoke("git:status", cwd),
+  gitBranchName: (cwd) => ipcRenderer.invoke("git:branch-name", cwd),
   gitFileDiff: (cwd, filePath, opts) => ipcRenderer.invoke("git:file-diff", cwd, filePath, opts),
   gitStage: (cwd, paths) => ipcRenderer.invoke("git:stage", cwd, paths),
   gitUnstage: (cwd, paths) => ipcRenderer.invoke("git:unstage", cwd, paths),

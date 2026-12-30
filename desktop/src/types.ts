@@ -1308,6 +1308,8 @@ export interface BotChatMessage {
   botColor?: string;
   botCharacter?: string;
   delegation?: BotDelegation[];
+  staffedBotId?: string;
+  discarded?: boolean;
   progress?: string;
   text: string;
   thought?: string;
@@ -1564,6 +1566,7 @@ declare global {
       checkApiBalance: () => Promise<ApiBalanceResult>;
 
       gitStatus: (cwd: string) => Promise<GitRepoStatus>;
+      gitBranchName: (cwd: string) => Promise<string>;
       gitFileDiff: (cwd: string, filePath: string, opts?: { staged?: boolean; untracked?: boolean }) => Promise<{ patch: string }>;
       gitStage: (cwd: string, paths?: string[]) => Promise<GitRepoStatus>;
       gitUnstage: (cwd: string, paths?: string[]) => Promise<GitRepoStatus>;

@@ -309,12 +309,12 @@ function buildAcpSessionMeta(st, opts = {}) {
  * binary's built-in agent.system_prompt(), wiping out systemPromptOverride, and
  * session/load refreshes yoloMode/autoMode from _meta.
  */
-async function reapplyStarkSystemPrompt(sessionId, cwd, customRules) {
+async function reapplyStarkSystemPrompt(sessionId, cwd, customRules, sessionMode) {
   if (!sessionId) return;
   const st = readDesktopState();
   const targetCwd = cwd || (await resolveSessionCwd(sessionId));
   const rules = customRules !== undefined ? customRules : st.customInstructions;
-  const approvalMode = sessionContextCache.get(sessionId)?.approvalMode;
+  const approvalMode = sessionMode || sessionContextCache.get(sessionId)?.approvalMode;
   suppressedReplaySessions.add(sessionId);
   try {
     await bridge.request("session/load", {
@@ -328,6 +328,19 @@ async function reapplyStarkSystemPrompt(sessionId, cwd, customRules) {
     throw error;
   } finally {
     suppressedReplaySessions.delete(sessionId);
+  }
+}
+
+// Publish a provider model only after the backend has accepted it. Otherwise
+// the next prompt could run against a different provider than the UI shows.
+async function alignSessionModel(sessionId, current, desired, cwd, rules, approvalMode) {
+  if (!sessionId || !desired || current === desired) return;
+  try {
+    await bridge.request("session/set_config_option", { sessionId, configId: "model", value: desired });
+    await reapplyStarkSystemPrompt(sessionId, cwd, rules, approvalMode);
+  } catch (err) {
+    loadedAcpSessions.delete(sessionId);
+    throw err;
   }
 }
 
@@ -348,7 +361,6 @@ async function ensureAcpSessionLoaded(sessionId) {
       mcpServers: [],
       _meta: buildAcpSessionMeta(st, { rules: cached.rules, approvalMode: cached.approvalMode, noReplay: true }),
     });
-    loadedAcpSessions.add(sessionId);
   } finally {
     suppressedReplaySessions.delete(sessionId);
   }
@@ -362,16 +374,7 @@ async function ensureAcpSessionLoaded(sessionId) {
       ? cached.modelId
       : scoped?.models?.currentModelId;
 
-  if (desiredModel && desiredModel !== loadedRes?.models?.currentModelId) {
-    await bridge
-      .request("session/set_config_option", {
-        sessionId,
-        configId: "model",
-        value: desiredModel,
-      })
-      .catch(() => {});
-    await reapplyStarkSystemPrompt(sessionId, cwd, cached.rules);
-  }
+  await alignSessionModel(sessionId, loadedRes?.models?.currentModelId, desiredModel, cwd, cached.rules);
   if (cached.reasoningEffort) {
     await bridge
       .request("session/set_config_option", {
@@ -381,6 +384,7 @@ async function ensureAcpSessionLoaded(sessionId) {
       })
       .catch(() => {});
   }
+  loadedAcpSessions.add(sessionId);
 }
 
 function readDesktopState() {
@@ -2949,6 +2953,8 @@ function registerIpc() {
     });
     const scoped = scopeSessionResponseToActiveProvider(res);
     if (scoped?.sessionId) {
+      await alignSessionModel(scoped.sessionId, res?.models?.currentModelId,
+        scoped.models?.currentModelId, sessionCwd, opts.rules, opts.approvalMode);
       loadedAcpSessions.add(scoped.sessionId);
       sessionContextCache.set(scoped.sessionId, {
         cwd: sessionCwd,
@@ -2956,21 +2962,6 @@ function registerIpc() {
         rules: opts.rules,
         approvalMode: opts.approvalMode,
       });
-    }
-    // Ensure backend session actually switches off Grok 4.7 to the active provider's default model
-    if (
-      scoped?.sessionId &&
-      scoped?.models?.currentModelId &&
-      scoped.models.currentModelId !== res?.models?.currentModelId
-    ) {
-      await bridge
-        .request("session/set_config_option", {
-          sessionId: scoped.sessionId,
-          configId: "model",
-          value: scoped.models.currentModelId,
-        })
-        .catch(() => {});
-      await reapplyStarkSystemPrompt(scoped.sessionId, sessionCwd, opts.rules);
     }
     return scoped;
   });
@@ -2988,6 +2979,8 @@ function registerIpc() {
     });
     const scoped = scopeSessionResponseToActiveProvider(res);
     if (opts.sessionId) {
+      await alignSessionModel(opts.sessionId, res?.models?.currentModelId,
+        scoped?.models?.currentModelId, sessionCwd, cached.rules);
       loadedAcpSessions.add(opts.sessionId);
       const prev = sessionContextCache.get(opts.sessionId) || {};
       sessionContextCache.set(opts.sessionId, {
@@ -2995,20 +2988,6 @@ function registerIpc() {
         cwd: sessionCwd,
         modelId: scoped?.models?.currentModelId || prev.modelId,
       });
-    }
-    if (
-      opts.sessionId &&
-      scoped?.models?.currentModelId &&
-      scoped.models.currentModelId !== res?.models?.currentModelId
-    ) {
-      await bridge
-        .request("session/set_config_option", {
-          sessionId: opts.sessionId,
-          configId: "model",
-          value: scoped.models.currentModelId,
-        })
-        .catch(() => {});
-      await reapplyStarkSystemPrompt(opts.sessionId, sessionCwd, cached.rules);
     }
     if (scoped && typeof scoped === "object" && opts.sessionId) {
       scoped._desktopMessageTimestamps = readSessionMessageTimestamps(opts.sessionId, sessionCwd);
@@ -3059,14 +3038,6 @@ function registerIpc() {
   async function applySessionOption(opts) {
     const sid = opts.sessionId;
     const normalizedVal = normalizeConfigOptionValue(opts.value);
-    if (sid) {
-      const prev = sessionContextCache.get(sid) || {};
-      if (opts.configId === "model" && typeof normalizedVal === "string") {
-        sessionContextCache.set(sid, { ...prev, modelId: normalizedVal });
-      } else if (opts.configId === "reasoning_effort" && typeof normalizedVal === "string") {
-        sessionContextCache.set(sid, { ...prev, reasoningEffort: normalizedVal });
-      }
-    }
     await ensureAcpSessionLoaded(sid);
     const applyConfig = async () => {
       const res = await bridge.request("session/set_config_option", {
@@ -3077,6 +3048,11 @@ function registerIpc() {
       if (sid && opts.configId === "model") {
         const cached = sessionContextCache.get(sid) || {};
         await reapplyStarkSystemPrompt(sid, cached.cwd, cached.rules);
+      }
+      if (sid && typeof normalizedVal === "string") {
+        const prev = sessionContextCache.get(sid) || {};
+        if (opts.configId === "model") sessionContextCache.set(sid, { ...prev, modelId: normalizedVal });
+        if (opts.configId === "reasoning_effort") sessionContextCache.set(sid, { ...prev, reasoningEffort: normalizedVal });
       }
       return res;
     };
@@ -3143,6 +3119,7 @@ function registerIpc() {
 
   // --- Git & Worktrees ---
   ipcMain.handle("git:status", (_, cwd) => gitService.getStatusAndDiffs(cwd || REPO_ROOT));
+  ipcMain.handle("git:branch-name", (_, cwd) => gitService.getBranchName(cwd || REPO_ROOT));
   ipcMain.handle("git:file-diff", (_, cwd, filePath, opts) =>
     gitService.getFileDiff(cwd || REPO_ROOT, filePath, opts)
   );

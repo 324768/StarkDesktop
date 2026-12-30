@@ -63,6 +63,67 @@ test("model observations require approval, actions resolve only observed windows
   }
 });
 
+test("identical desktop observations get a chance to replan before the 12-step limit", async () => {
+  for (const op of ["windows", "inspect"]) {
+    const setup = op === "inspect" ? [{ op: "windows" }] : [];
+    const { options, prompts, calls, requests } = fixture([
+      ...setup, ...Array.from({ length: 12 }, (_, n) => ({ op, hwnd: win.hwnd, note: n })),
+    ]);
+    await assert.rejects(runInstruction(options), /连续.*4.*没有变化/);
+    assert.equal(calls.length, setup.length + 4);
+    assert.equal(prompts.length, calls.length);
+    assert.equal(requests.length, calls.length);
+    assert.equal(requests.filter(r => r.feedback).length, 1);
+    assert.match(requests.at(-1).feedback, /3.*没有变化/);
+  }
+});
+
+test("the planner can finish after feedback but cannot skip an approval or trigger an automatic write", async () => {
+  const reads = Array.from({ length: 3 }, () => ({ op: "windows" }));
+  const done = fixture([...reads, { op: "done", text: "未找到目标" }]);
+  assert.equal(await runInstruction(done.options), "未找到目标");
+  assert.ok(done.requests.at(-1).feedback);
+  assert.equal(done.calls.length, 3);
+  const denied = fixture([...reads, { op: "type", hwnd: win.hwnd, text: "demo" }]);
+  denied.options.confirm = async () => denied.calls.length < 3;
+  await assert.rejects(runInstruction(denied.options), /拒绝/);
+  assert.deepEqual(denied.calls.map(c => c.op), ["windows", "windows", "windows"]);
+});
+
+test("slow loads, different windows and intervening actions start a fresh observation sequence", async () => {
+  const other = { hwnd: "20", title: "第二个窗口" };
+  const inspect = hwnd => ({ op: "inspect", hwnd });
+  const sequence = [
+    { op: "windows" }, inspect(win.hwnd), inspect(win.hwnd), inspect(win.hwnd),
+    inspect(win.hwnd), inspect(other.hwnd), inspect(other.hwnd),
+    { op: "click", hwnd: other.hwnd, id: control.id },
+    inspect(other.hwnd), inspect(other.hwnd), { op: "done", text: "完成" },
+  ];
+  const { options, requests, prompts } = fixture(sequence);
+  const calls = [];
+  options.execute = async a => {
+    calls.push(a.op);
+    if (a.op === "windows") return { windows: [win, other] };
+    if (a.op === "inspect") return { controls: calls.length < 5 ? [] : [control] };
+    return { text: "OK" };
+  };
+  assert.equal(await runInstruction(options), "完成");
+  assert.equal(calls.filter(op => op === "click").length, 1);
+  assert.equal(prompts.length, calls.length);
+  assert.deepEqual(requests.flatMap((r, i) => r.feedback ? [i] : []), [4]);
+});
+
+test("explicit polling can wait for a slow target within the original step budget", async () => {
+  const reads = Array.from({ length: 12 }, () => ({ op: "windows" }));
+  const { options, requests } = fixture([...reads.slice(0, 6), { op: "done", text: "出现了" }]);
+  options.text = "等待下载窗口出现后告诉我";
+  options.execute = async () => ({ windows: requests.length < 6 ? [] : [win] });
+  assert.equal(await runInstruction(options), "出现了");
+  const polling = fixture(reads);
+  await assert.rejects(runInstruction({ ...polling.options, text: "Wait for the download" }), /12 步/);
+  assert.equal(polling.calls.length, 12);
+});
+
 test("a refusal blocks querying titles, reusing a stale confirmation, and input", async () => {
   const { calls, options } = fixture([{ op: "windows" }]);
   options.confirm = async () => false;

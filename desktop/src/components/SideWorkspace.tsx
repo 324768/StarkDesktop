@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import hljs from "highlight.js";
+import { useSyntax } from "../useSyntax";
 import {
   ChevronRight,
   FileText,
@@ -216,23 +216,30 @@ const FileCodeView: React.FC<{ filePath: string }> = ({ filePath }) => {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
+    setContent("");
+    setError(null);
     window.stark.readFile(filePath).then((res) => {
+      if (!active) return;
       if (res.error) setError(res.error);
       else {
         setError(null);
         setContent(res.content || "");
       }
-    });
+    }).catch(() => { if (active) setError("文件读取失败，请重新打开。"); });
+    return () => { active = false; };
   }, [filePath]);
 
+  const syntax = useSyntax(!!content);
+  const preview = content.slice(0, 120000);
   const highlighted = React.useMemo(() => {
-    if (!content) return "";
+    if (!syntax || !preview) return null;
     try {
-      return hljs.highlightAuto(content.slice(0, 120000)).value;
+      return syntax.highlight(preview, filePath.split(".").at(-1)?.toLowerCase()).value;
     } catch {
-      return content;
+      return null;
     }
-  }, [content]);
+  }, [syntax, preview, filePath]);
 
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
@@ -274,7 +281,8 @@ const FileCodeView: React.FC<{ filePath: string }> = ({ filePath }) => {
             userSelect: "text",
           }}
         >
-          <code className="hljs" dangerouslySetInnerHTML={{ __html: highlighted }} />
+          {highlighted === null ? <code className="hljs">{preview}</code>
+            : <code className="hljs" dangerouslySetInnerHTML={{ __html: highlighted }} />}
         </pre>
       )}
     </div>

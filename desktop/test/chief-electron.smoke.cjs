@@ -126,7 +126,8 @@ function localModel() {
           res.once("close", () => { entry.closed = true; });
           return;
         }
-        if (latest.includes("给咖啡写三条标题")) answer = "COFFEE_TITLES_DONE";
+        if (latest.includes("SHOW_JS_CODE")) answer = "\x60\x60\x60js\nconst label = '<tag>';\n\x60\x60\x60";
+        else if (latest.includes("给咖啡写三条标题")) answer = "COFFEE_TITLES_DONE";
         else answer = model === "smoke-analyst" ? "ANALYSIS_DONE" : "WRITING_DONE";
       }
       if (phase === "SUMMARY") {
@@ -151,7 +152,7 @@ async function until(check, label, timeout = 35000) {
   throw new Error("Timed out waiting for " + label);
 }
 
-async function checkIdentity(page, fixture, cwd) {
+async function checkIdentity(page, fixture, cwd, app) {
   const id = await page.evaluate(async ({ cwd, rules }) => {
     const { sessionId } = await window.stark.newSession({ cwd, rules, approvalMode: "ask" });
     await window.stark.setConfigOption({ sessionId, configId: "model", value: { value: "smoke-switch" } });
@@ -186,10 +187,34 @@ async function checkIdentity(page, fixture, cwd) {
     assert.equal(request.model, expectedModel, stage + " used the wrong model");
     assert.ok(!request.system.includes(defaultRule), stage + " lost the per-session rules override");
   }
+  // Simulate a rejected provider option in this isolated instance, then verify
+  // that recovery never applies the model the backend rejected.
+  await app.evaluate(({ app }) => {
+    const local = process.getBuiltinModule("module").createRequire(app.getAppPath() + "/package.json");
+    const { AcpBridge } = local("./electron/acp-bridge.cjs");
+    const original = AcpBridge.prototype.request;
+    AcpBridge.prototype.request = async function (method, params, timeout) {
+      if (method === "session/set_config_option" && params?.value === "smoke-analyst") {
+        AcpBridge.prototype.request = original;
+        throw Error("TEST_OPTION_REJECTED");
+      }
+      return original.call(this, method, params, timeout);
+    };
+  });
+  await assert.rejects(page.evaluate(sessionId => window.stark.setConfigOption({
+    sessionId, configId: "model", value: "smoke-analyst",
+  }), id), /TEST_OPTION_REJECTED/);
+  await page.evaluate(() => window.stark.backendRestart());
+  const start = fixture.requests.length;
+  await page.evaluate(sessionId => window.stark.sendPrompt({ sessionId, text: "VERIFY_RECOVERY" }), id);
+  const recovered = fixture.requests.slice(start).find(r => r.latest.includes("VERIFY_RECOVERY"));
+  assert.equal(recovered?.model, "smoke-race");
+  assert.ok(recovered.system.includes(userRule));
+  console.log("a rejected model selection did not change the session after restart");
   return id;
 }
 
-async function checkTeam(page, fixture) {
+async function checkTeam(page, fixture, app) {
   if ((await page.locator(".brand-switcher").innerText()).trim() !== "F.R.I.D.A.Y") {
     await page.locator(".brand-switcher").click();
     await page.locator(".mode-switch-option").filter({ hasText: "F.R.I.D.A.Y" }).click();
@@ -247,8 +272,51 @@ async function checkTeam(page, fixture) {
   assert.ok(!fixture.requests.slice(before).some(r => r.phase === "SUMMARY"));
   console.log("stop cancelled outstanding inference and prevented a new summary");
 
-  // With the original writer now private, Chief needs a new public copywriter.
   fixture.hold = false;
+  // Capture clipboard IPC inside this test instance. Leave the OS clipboard alone.
+  await app.evaluate(({ ipcMain }) => {
+    globalThis.testCopies = [];
+    ipcMain.removeHandler("clipboard:write-text");
+    ipcMain.handle("clipboard:write-text", (_, text) => {
+      globalThis.testCopies.push(text);
+      return { ok: true };
+    });
+  });
+  const textarea = page.locator(".sbot-composer-textarea");
+  const choices = page.locator(".sbot-mention-menu [role=option]");
+  const picked = fixture.requests.length;
+  await textarea.fill("@");
+  await choices.first().waitFor();
+  assert.equal(await choices.count(), 3);
+  assert.ok(!(await choices.allInnerTexts()).join(" ").includes(sentinel));
+  await textarea.fill("@Anal");
+  await textarea.press("Tab");
+  assert.equal(await textarea.inputValue(), "@Analyst ");
+  const originalTask = "@Analyst 分析今天的数据";
+  await send(originalTask);
+  await page.locator(".sbot-assigned-by").first().waitFor();
+  await stop.waitFor({ state: "hidden" });
+  const answer = (await ledger("bot", "chief")).at(-1);
+  assert.deepEqual([answer.botId, answer.text], ["analyst", "ANALYSIS_DONE"]);
+  assert.deepEqual(fixture.requests.slice(picked).map(r => r.phase), ["ASSIGNMENT"]);
+  await page.locator(".sbot-copy-user").last().click();
+  await page.locator(".sbot-copy-bot").last().click();
+  assert.deepEqual(await app.evaluate(() => globalThis.testCopies), [originalTask, answer.text]);
+  await textarea.fill("未发送的草稿");
+  await page.locator(".sbot-edit-user").last().click();
+  assert.equal(await textarea.inputValue(), originalTask);
+  await page.locator(".sbot-edit-cancel").click();
+  assert.equal(await textarea.inputValue(), "未发送的草稿");
+  await page.locator(".sbot-edit-user").last().click();
+  await send("@Analyst 改成三句话");
+  await until(async () => (await ledger("bot", "chief")).filter(m => m.botId === "analyst").length === 2, "edited task");
+  await stop.waitFor({ state: "hidden" });
+  assert.equal(await textarea.inputValue(), "未发送的草稿");
+  assert.deepEqual((await ledger("bot", "chief")).filter(m => m.role === "user").slice(-2).map(m => m.text),
+    [originalTask, "@Analyst 改成三句话"]);
+  console.log("Chief mentions, direct reply, copy and edit with restored draft passed");
+
+  // With the original writer now private, Chief needs a new public copywriter.
   await page.evaluate(() => window.stark.botSaveBot({ id: "writer", isPrivate: true }));
   const roster = () => page.evaluate(async () => (await window.stark.botGetTeam()).bots);
   const original = await roster();
@@ -264,11 +332,11 @@ async function checkTeam(page, fixture) {
       assert.equal(await modal.count(), 0, "recruitment opened a member draft");
       assert.ok(await activeChief.isVisible(), "recruitment navigated away from Chief");
       rows = (await ledger("bot", "chief")).slice(offset);
-      return rows.some(m => m.botId === "chief");
+      return rows.some(m => m.role === "bot");
     }, "Chief recruitment reply");
     await stop.waitFor({ state: "hidden" });
     assert.deepEqual(rows.filter(m => m.role === "user").map(m => m.text), [instruction]);
-    const reply = rows.findLast(m => m.botId === "chief");
+    const reply = rows.findLast(m => m.role === "bot");
     assert.ok(!reply.error && reply.text, "Chief recruitment failed");
     assert.equal(await modal.count(), 0);
     assert.ok(await activeChief.isVisible());
@@ -294,17 +362,42 @@ async function checkTeam(page, fixture) {
   }
   console.log("Chief recruited once locally, reused the member and kept the current chat open");
 
+  await textarea.fill("生成一篇现在小红书热门的帖");
+  const suggestion = page.locator("button.sbot-suggestion");
+  await suggestion.waitFor();
+  const proposed = await suggestion.getAttribute("title");
+  assert.ok(proposed.startsWith("生成一篇现在小红书热门的帖子"));
+  await textarea.press("Tab");
+  assert.equal(await textarea.inputValue(), proposed);
+  assert.equal(fixture.requests.length, start);
+  await textarea.press("Enter");
+  await until(async () => (await ledger("bot", "chief")).at(-1).botId === worker.id, "suggested task");
+  await stop.waitFor({ state: "hidden" });
+  const written = (await ledger("bot", "chief")).at(-1);
+  assert.deepEqual([written.botName, written.text], [worker.name, "WRITING_DONE"]);
+  assert.deepEqual(fixture.requests.slice(start).map(r => r.phase), ["ASSIGNMENT"]);
+  assert.equal(await page.getByText("WRITING_DONE", { exact: true }).filter({ visible: true }).count(), 1);
+  const next = fixture.requests.length;
   const reply = await submitToChief(recruit + "，给咖啡写三条标题");
-  const run = fixture.requests.slice(start);
-  assert.deepEqual(run.map(r => r.phase), ["ASSIGNMENT", "SUMMARY"]);
-  assert.deepEqual(run.map(r => r.model), [worker.modelId, chief.modelId]);
+  const run = fixture.requests.slice(next);
+  assert.deepEqual(run.map(r => r.phase), ["ASSIGNMENT"]);
+  assert.deepEqual(run.map(r => r.model), [worker.modelId]);
   assert.ok(run[0].system.includes(worker.name) && run[0].latest.includes("给咖啡写三条标题"));
-  assert.ok(run[1].latest.includes("COFFEE_TITLES_DONE"));
   assert.deepEqual(reply.delegation.map(d => [d.botId, d.status, d.result]), [[worker.id, "done", "COFFEE_TITLES_DONE"]]);
-  assert.ok(reply.text.includes("CHIEF_COFFEE_SUMMARY"));
+  assert.equal(reply.botId, worker.id);
+  assert.equal(reply.text, "COFFEE_TITLES_DONE");
   assert.equal((await roster()).length, original.length + 1);
-  await page.getByText("CHIEF_COFFEE_SUMMARY", { exact: true }).waitFor();
-  console.log("targeted recruitment went directly to the copywriter, then Chief summarized the result");
+  await page.getByText("COFFEE_TITLES_DONE", { exact: true }).waitFor();
+  console.log("Tab accepted the suggestion, Enter sent it, and the copywriter replied without a second model call");
+  assert.equal(fixture.syntaxLoads, 0);
+  await submitToChief("@Analyst SHOW_JS_CODE");
+  const code = page.locator(".sbot-stream .codex-code-block").last();
+  await code.locator(".hljs-keyword").waitFor();
+  assert.equal(fixture.syntaxLoads, 1);
+  assert.equal(await code.locator("code").innerText(), "const label = '<tag>';");
+  await code.locator('[data-code-action="copy"]').click();
+  assert.equal(await app.evaluate(() => globalThis.testCopies.at(-1)), "const label = '<tag>';");
+  console.log("syntax highlighting loaded only for code and preserved raw code copy");
 }
 
 async function main() {
@@ -328,15 +421,20 @@ async function main() {
         HTTP_PROXY: offline, HTTPS_PROXY: offline, ALL_PROXY: offline, NO_PROXY: "127.0.0.1,localhost,::1" },
     });
     const page = await app.firstWindow();
+    fixture.syntaxLoads = 0;
+    page.on("request", request => {
+      if (/\/syntax-[^/]+\.js/.test(request.url())) fixture.syntaxLoads++;
+    });
     page.setDefaultTimeout(16000);
     page.on("pageerror", error => fixture.failures.push(error.message.slice(0, 150)));
     await page.locator(".brand-switcher").waitFor();
     const profile = await page.evaluate(() => window.stark.getAppInfo());
     assert.equal(profile.starkDir, path.join(home, ".stark"));
     assert.equal((await page.evaluate(() => window.stark.backendStatus())).running, true);
-    const workspaceId = process.argv.includes("--team") ? null : await checkIdentity(page, fixture, cwd);
+    const workspaceId = process.argv.includes("--team") ? null : await checkIdentity(page, fixture, cwd, app);
     if (!process.argv.includes("--identity")) {
-      await checkTeam(page, fixture);
+      assert.equal(await page.evaluate(dir => window.stark.gitBranchName(dir), cwd), "");
+      await checkTeam(page, fixture, app);
       await page.evaluate(() => window.stark.backendRestart());
       const listed = await page.evaluate(() => window.stark.listSessions(60));
       assert.deepEqual(listed.map(s => s.sessionId), workspaceId ? [workspaceId] : []);

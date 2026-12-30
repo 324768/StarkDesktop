@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo } from "react";
 import { marked } from "marked";
-import hljs from "highlight.js";
+import { useSyntax } from "../useSyntax";
 
 marked.setOptions({ breaks: true, gfm: true });
 
@@ -99,24 +99,20 @@ const COPY_SVG = `<svg width="14.5" height="14.5" viewBox="0 0 24 24" fill="none
 
 const CHECK_SVG = `<svg width="14.5" height="14.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
 
-export function renderCodexMarkdown(md: string): string {
+export function renderCodexMarkdown(md: string, syntax?: typeof import("../syntax")): string {
   const renderer = new marked.Renderer();
   renderer.code = ({ text, lang }) => {
     const cleanLang = (lang || "").trim().split(/\s+/)[0];
-    const hasExplicit = Boolean(cleanLang && hljs.getLanguage(cleanLang));
-    let highlighted = "";
+    let highlighted: string | undefined;
     let detected: string | undefined;
     try {
-      if (hasExplicit) {
-        highlighted = hljs.highlight(text, { language: cleanLang }).value;
-      } else {
-        const auto = hljs.highlightAuto(text);
-        highlighted = auto.value;
-        detected = auto.language;
-      }
+      const result = syntax?.highlight(text, cleanLang);
+      highlighted = result?.value;
+      detected = result?.language;
     } catch {
-      highlighted = escapeHtmlAttr(text);
+      // Plain code remains readable and copyable during loading and on errors.
     }
+    highlighted ??= escapeHtmlAttr(text);
 
     const label = formatLangLabel(cleanLang, detected);
     const encoded = encodeRawCode(text);
@@ -151,7 +147,8 @@ export const CodexMarkdown: React.FC<CodexMarkdownProps> = ({
   className = "markdown-body",
   style,
 }) => {
-  const html = useMemo(() => renderCodexMarkdown(markdown), [markdown]);
+  const syntax = useSyntax(/\x60{3}|~{3}|^(?: {4}|\t)/m.test(markdown));
+  const html = useMemo(() => renderCodexMarkdown(markdown, syntax), [markdown, syntax]);
 
   const handleClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;

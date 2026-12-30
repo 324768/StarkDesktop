@@ -523,13 +523,16 @@ export const App: React.FC = () => {
     return map;
   }, []);
 
+  const gitRequest = useRef(0);
   const refreshGit = useCallback(async (cwd: string) => {
+    const request = ++gitRequest.current;
     if (!cwd) return;
     try {
       const [st, wts] = await Promise.all([
         window.stark.gitStatus(cwd),
         window.stark.gitWorktrees(cwd),
       ]);
+      if (request !== gitRequest.current) return;
       setGitStatus(st);
       setWorktrees(wts || []);
       if (st?.branch) {
@@ -540,24 +543,18 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const refreshAllProjectBranches = useCallback(async (projList: string[]) => {
-    const entries = await Promise.all(
-      projList.map(async (p) => {
-        try {
-          const st = await window.stark.gitStatus(p);
-          return [p, st?.branch || ""] as const;
-        } catch {
-          return [p, ""] as const;
-        }
-      })
-    );
-    setProjectBranches((prev) => {
-      const next = { ...prev };
-      for (const [p, b] of entries) {
-        if (b) next[p] = b;
-      }
-      return next;
-    });
+  const branchRequest = useRef(0);
+  const refreshAllProjectBranches = useCallback(async (projList: string[], active: string) => {
+    const request = ++branchRequest.current;
+    // The active project already gets a full refresh. Other sidebar rows only need a name.
+    const paths = [...new Set(projList)].filter(p => p && p !== active);
+    for (let i = 0; i < paths.length; i += 4) {
+      const entries = await Promise.all(paths.slice(i, i + 4).map(async p =>
+        [p, await window.stark.gitBranchName(p).catch(() => "")] as const
+      ));
+      if (request !== branchRequest.current) return;
+      setProjectBranches(prev => ({ ...prev, ...Object.fromEntries(entries) }));
+    }
   }, []);
 
   const isPluginOn = useCallback(
@@ -576,7 +573,9 @@ export const App: React.FC = () => {
     }
   }, [managedPlugins]);
 
+  const catalogRequest = useRef(0);
   const refreshCatalogs = useCallback(async (cwd: string, sessionId?: string | null) => {
+    const request = ++catalogRequest.current;
     if (!cwd) return;
     const [sk, mcp, plg, ags, catalog] = await Promise.all([
       window.stark.listSkills(cwd),
@@ -585,6 +584,7 @@ export const App: React.FC = () => {
       window.stark.listLocalAgents(),
       window.stark.getPluginCatalog(),
     ]);
+    if (request !== catalogRequest.current) return;
     setSkills(sk || []);
     setMcpServers(mcp || []);
     setPlugins(plg || []);
@@ -708,17 +708,14 @@ export const App: React.FC = () => {
       setSelectedProjectForNewChat(initialProject);
       setActiveCwd(initialProject || info.starkDir || "");
 
-      const [auth] = await Promise.all([
-        window.stark.authInfo(),
-        refreshGit(startProject),
-        refreshAllProjectBranches(projList),
-        refreshCatalogs(startProject, null),
-      ]);
-      if (!alive) return;
-      setAuthInfo(auth);
-
+      void window.stark.authInfo().then(auth => { if (alive) setAuthInfo(auth); }).catch(() => {});
+      void refreshGit(startProject);
+      void refreshAllProjectBranches(projList, startProject);
+      void refreshCatalogs(startProject, null).catch(() => {
+        if (alive) showToast("部分工具列表加载失败，可在设置中刷新");
+      });
       const loadedThreads = await refreshSessions(st);
-      if (querySessionId) {
+      if (alive && querySessionId && !activeSessionRef.current) {
         const target = loadedThreads.find((t) => t.sessionId === querySessionId);
         if (target) handleSelectThread(target, false);
       }
@@ -742,6 +739,7 @@ export const App: React.FC = () => {
         window.stark.getSessionInfo(sid),
         window.stark.getSessionUsage(sid),
       ]);
+      if (sid !== activeSessionRef.current) return;
       setSessionUsage(usage);
       const ctx = info?.data?.context;
       const total = ctx?.maxTokens || ctx?.contextWindow || fallbackMax;
@@ -794,6 +792,7 @@ export const App: React.FC = () => {
 
       const kind = update.sessionUpdate;
       if (kind === "config_option_update" && Array.isArray(update.configOptions)) {
+        if (sessionId !== activeSessionRef.current) return;
         const modelOpt = update.configOptions.find((c: any) => c.id === "model");
         if (modelOpt?.currentValue) {
           setModels((curModels) => {
@@ -1367,6 +1366,7 @@ export const App: React.FC = () => {
   const handleSelectThread = async (t: ThreadSummary, recordHistory = true) => {
     setSettingsOpen(false);
     setActiveNav("chat");
+    activeSessionRef.current = t.sessionId;
     setActiveSessionId(t.sessionId);
     setPendingQuotes([]);
     setActiveCwd(t.cwd);
@@ -1386,7 +1386,7 @@ export const App: React.FC = () => {
       setMessagesBySession((prev) => ({ ...prev, [t.sessionId]: [] }));
       try {
         const loaded = await window.stark.loadSession({ sessionId: t.sessionId, cwd: t.cwd });
-        ingestSessionMetadata(loaded);
+        if (activeSessionRef.current === t.sessionId) ingestSessionMetadata(loaded);
         const tsMeta = loaded?._desktopMessageTimestamps as
           | {
               user?: Array<number | null>;
@@ -1434,10 +1434,17 @@ export const App: React.FC = () => {
           };
         });
       } catch {
-        // ignore
+        // Release an empty placeholder so reselecting this session retries the load.
+        setMessagesBySession(prev => {
+          if (prev[t.sessionId]?.length) return prev;
+          const next = { ...prev };
+          delete next[t.sessionId];
+          return next;
+        });
+        if (activeSessionRef.current === t.sessionId) showToast("会话加载失败，请重新选择该会话重试");
       }
     }
-    refreshSessionTelemetry(t.sessionId);
+    if (activeSessionRef.current === t.sessionId) refreshSessionTelemetry(t.sessionId);
   };
   handleSelectThreadRef.current = handleSelectThread;
 
@@ -1812,7 +1819,7 @@ export const App: React.FC = () => {
         }
       }
       setPendingPermission(null);
-      refreshGit(sessionCwd);
+      if (activeSessionRef.current === sid) refreshGit(sessionCwd);
       refreshSessions();
     }
   };
@@ -2274,7 +2281,7 @@ export const App: React.FC = () => {
     setActiveCwd(picked);
     setActiveSessionId(null);
     refreshGit(picked);
-    refreshAllProjectBranches(next);
+    refreshAllProjectBranches(next, picked);
     refreshCatalogs(picked, null);
   };
 
@@ -3602,7 +3609,7 @@ export const App: React.FC = () => {
                   sessionUsage={sessionUsage}
                   onBranchSwitched={() => {
                     refreshGit(activeCwd);
-                    refreshAllProjectBranches(projects);
+                    refreshAllProjectBranches(projects, activeCwd);
                     showToast("已切换 Git 分支");
                   }}
                   onShowToast={showToast}

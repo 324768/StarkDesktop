@@ -294,20 +294,52 @@ function ledgerPath(scope, id) {
 
 function readChatLedger(scope, id, limit = 250) {
   const file = ledgerPath(scope, id);
-  if (!fs.existsSync(file)) return [];
+  let fd;
   try {
-    const lines = fs.readFileSync(file, "utf8").split("\n").filter((l) => l.trim());
+    fd = fs.openSync(file, "r");
+    let offset = fs.fstatSync(fd).size;
+    const count = Math.trunc(limit);
     const parsed = [];
-    for (const l of lines) {
-      try {
-        parsed.push(JSON.parse(l));
-      } catch {
-        // skip bad line
+    const fragments = [];
+    // Scan backwards by LF byte. Reassemble a split row before decoding UTF-8,
+    // including very long tool results that span several blocks.
+    while (offset > 0) {
+      const block = Buffer.allocUnsafe(Math.min(offset, 64 * 1024));
+      offset -= block.length;
+      for (let filled = 0; filled < block.length;) {
+        const n = fs.readSync(fd, block, filled, block.length - filled, offset + filled);
+        if (!n) return [];
+        filled += n;
+      }
+      let end = block.length;
+      while (end > 0) {
+        const lf = block.lastIndexOf(10, end - 1);
+        let row = block.subarray(lf + 1, end);
+        end = lf;
+        if (lf < 0 && offset > 0) {
+          fragments.push(row);
+          break;
+        }
+        if (fragments.length) {
+          fragments.push(row);
+          row = Buffer.concat(fragments.reverse());
+          fragments.length = 0;
+        }
+        if (!row.length) continue;
+        try {
+          parsed.push(JSON.parse(row.toString("utf8")));
+        } catch {
+          continue; // Partial or malformed rows do not count toward the limit.
+        }
+        if (parsed.length === count) return parsed.reverse();
       }
     }
-    return parsed.slice(-limit);
+    // Preserve slice(-limit) semantics, including zero and negative limits.
+    return parsed.reverse().slice(-count);
   } catch {
     return [];
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 

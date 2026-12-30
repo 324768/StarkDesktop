@@ -144,3 +144,58 @@ test("making a DeepSeek group admin private or deleting it drops its group sessi
     assert.deepEqual(updated.sessionByBot, {});
   }
 });
+
+test("ledger reads preserve valid JSONL records, order and slice limits across malformed lines", t => {
+  const { service } = fixture(t);
+  assert.deepEqual(service.readChatLedger("group", "room"), []);
+  const file = path.join(service.BOTS_DIR, "chats", "group-room.jsonl");
+  const records = [
+    { role: "part-divider", partNumber: 3 }, { role: "user", text: "准备报告\n要点" },
+    { role: "bot", text: "完成", delegation: [{ status: "done", result: "🔎" }], staffedBotId: "reviewer" },
+  ];
+  const input = ["", JSON.stringify(records[0]), "{bad", JSON.stringify(records[1]), " \t", "oops",
+    JSON.stringify(records[2]), '{"text":'].join("\r\n");
+  fs.writeFileSync(file, input);
+  for (const limit of [1, 2, 5, 0, -1, 2.5]) {
+    assert.deepEqual(service.readChatLedger("group", "room", limit), records.slice(-limit));
+  }
+  assert.equal(fs.readFileSync(file, "utf8"), input);
+  fs.writeFileSync(file, "");
+  assert.deepEqual(service.readChatLedger("group", "room"), []);
+});
+
+test("a long UTF-8 message spanning multiple reads and a final line without LF stay intact", t => {
+  const { service } = fixture(t);
+  const first = service.appendChatMessage("bot", "chief", { text: "first" });
+  const file = path.join(service.BOTS_DIR, "chats", "bot-chief.jsonl");
+  const long = { text: "中文🧩".repeat(40000) };
+  const last = { text: "最后一条" };
+  fs.appendFileSync(file, JSON.stringify(long) + "\n" + JSON.stringify(last));
+  assert.deepEqual(service.readChatLedger("bot", "chief", 2), [long, last]);
+  assert.deepEqual(service.readChatLedger("bot", "chief").map(m => m.id), [first.id, undefined, undefined]);
+});
+
+test("recent ledger requests only read and parse a small tail of a large conversation", t => {
+  const { service } = fixture(t);
+  service.readChatLedger("bot", "chief");
+  const file = path.join(service.BOTS_DIR, "chats", "bot-chief.jsonl");
+  const rows = Array.from({ length: 5000 }, (_, id) => ({ id, text: "测试".repeat(64) }));
+  fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+  const fullSize = fs.statSync(file).size;
+  const read = fs.readSync;
+  let bytes = 0;
+  t.mock.method(fs, "readSync", (...args) => {
+    const n = read(...args);
+    bytes += n;
+    return n;
+  });
+  const parse = t.mock.method(JSON, "parse");
+  for (const limit of [15, 250]) {
+    bytes = 0;
+    parse.mock.resetCalls();
+    const result = limit === 250 ? service.readChatLedger("bot", "chief") : service.readChatLedger("bot", "chief", limit);
+    assert.deepEqual(result, rows.slice(-limit));
+    assert.equal(parse.mock.callCount(), limit);
+    assert.ok(bytes > 0 && bytes < fullSize / 4, "expected a bounded tail read");
+  }
+});

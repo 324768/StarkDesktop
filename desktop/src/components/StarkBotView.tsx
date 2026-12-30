@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
+  AtSign,
   Check,
+  Copy,
   ChevronDown,
   ChevronRight,
   Crown,
@@ -9,12 +11,12 @@ import {
   Info,
   Loader2,
   Lock,
+  Pencil,
   Scissors,
   Search,
   Square,
   Target,
   Trash2,
-  Users,
   X,
 } from "lucide-react";
 import type {
@@ -43,6 +45,9 @@ import { CodexMarkdown } from "./CodexMarkdown";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { stripMarkdownForNotification } from "../notifications/notificationUtils";
 import { useI18n } from "../i18n";
+import { parseBotMentions, wantsChiefReview } from "../botMentions.mjs";
+import { suggestBotPrompt } from "../botSuggestions";
+import { BotComposerInput } from "./BotComposerInput";
 
 const DEEPSEEK_BOT_ID = "deepseek-bot";
 const DEEPSEEK_LABEL = "DeepSeek · 自动选择";
@@ -69,22 +74,9 @@ function parseNewPartCommand(text: string): { isNewPart: boolean; args: string }
   return { isNewPart: true, args: gap === -1 ? "" : trimmed.slice(gap + 1).trim() };
 }
 
-// Adapted from DS-Bot's mentions.js (Apache-2.0)
-const ALL_MENTION_WORDS = ["all", "everyone", "所有人", "全体"];
-function extractGroupTargets(text: string, members: BotProfile[], adminBotId: string) {
-  const stripped = text.replace(/```[\s\S]*?```/g, "").replace(/`[^`]*`/g, "");
-  const lower = stripped.toLowerCase();
-  for (const w of ALL_MENTION_WORDS) {
-    if (lower.includes(`@${w}`)) return { targets: members, all: true };
-  }
-  const mentioned: BotProfile[] = [];
-  for (const m of members) {
-    const pattern = `@${m.name.toLowerCase()}`;
-    if (lower.includes(pattern)) mentioned.push(m);
-  }
-  if (mentioned.length > 0) return { targets: mentioned, all: false };
-  const admin = members.find((m) => m.id === adminBotId) || members[0];
-  return { targets: admin ? [admin] : [], all: false };
+interface ChatDraft {
+  text: string;
+  editing?: { id: string; previous: string };
 }
 
 interface BotStarterTemplate {
@@ -159,7 +151,7 @@ interface StarkBotViewProps {
   onShowToast: (msg: string) => void;
 }
 
-const DelegationDetails: React.FC<{ tasks: BotDelegation[]; streaming: boolean }> = ({ tasks, streaming }) => {
+const DelegationDetails = ({ tasks, streaming, direct }: { tasks: BotDelegation[]; streaming: boolean; direct: boolean }) => {
   const completed = tasks.filter((task) => task.status === "done").length;
   const failed = tasks.filter((task) => task.status === "failed").length;
   const cancelled = tasks.filter((task) => task.status === "cancelled").length;
@@ -179,7 +171,7 @@ const DelegationDetails: React.FC<{ tasks: BotDelegation[]; streaming: boolean }
             </div>
             <div>{task.task}</div>
             {task.error && <div className="sbot-task-error">{task.error}</div>}
-            {task.result && (
+            {task.result && !direct && (
               <details>
                 <summary>查看 {task.name} 的结果</summary>
                 <div className="sbot-task-result">{task.result}</div>
@@ -192,10 +184,13 @@ const DelegationDetails: React.FC<{ tasks: BotDelegation[]; streaming: boolean }
   );
 };
 
-const BotMessageBubble: React.FC<{ msg: BotChatMessage; onRetry?: () => void }> = ({ msg, onRetry }) => {
+const BotMessageBubble = React.memo(function BotMessageBubble({ msg, onRetry, onCopy }: {
+  msg: BotChatMessage; onRetry?: () => void; onCopy: (msg: BotChatMessage) => void;
+}) {
   const [traceOpen, setTraceOpen] = useState(Boolean(msg.streaming));
   const hasTrace = Boolean(msg.thought || (msg.toolCalls && msg.toolCalls.length > 0));
   const timeStr = new Date(msg.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const direct = msg.delegation?.length === 1 && msg.botId === msg.delegation[0].botId;
 
   return (
     <div className="sbot-bot-turn">
@@ -210,6 +205,7 @@ const BotMessageBubble: React.FC<{ msg: BotChatMessage; onRetry?: () => void }> 
           <span className="sbot-bot-name" style={{ color: resolveBotInk(msg.botColor) }}>
             {msg.botName || "F.R.I.D.A.Y"}
           </span>
+          {direct && <span className="sbot-assigned-by">由 Chief 分派</span>}
           <span className="sbot-bot-time">{timeStr}</span>
           {msg.durationMs && !msg.streaming && (
             <span className="sbot-bot-time">
@@ -295,12 +291,17 @@ const BotMessageBubble: React.FC<{ msg: BotChatMessage; onRetry?: () => void }> 
           </div>
         )}
         {!!msg.delegation?.length && (
-          <DelegationDetails tasks={msg.delegation} streaming={!!msg.streaming} />
+          <DelegationDetails tasks={msg.delegation} streaming={!!msg.streaming} direct={direct} />
+        )}
+        {(msg.text || msg.error) && (
+          <button type="button" className="sbot-action sbot-copy-bot" aria-label="复制回复" title="复制回复" onClick={() => onCopy(msg)}>
+            <Copy size={14} />
+          </button>
         )}
       </div>
     </div>
   );
-};
+});
 
 export const StarkBotView: React.FC<StarkBotViewProps> = ({
   sidebarCollapsed,
@@ -321,11 +322,10 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
 }) => {
   const { t } = useI18n();
   const [ledgerByKey, setLedgerByKey] = useState<Record<string, BotChatMessage[]>>({});
-  const [composerText, setComposerText] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, ChatDraft>>({});
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [chatSearchQuery, setChatSearchQuery] = useState("");
-  const [drawerOpen, setDrawerOpen] = useState(true);
-  const [mentionOpen, setMentionOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(() => window.innerWidth > 800);
 
   // Memory states
   const [ownMemory, setOwnMemory] = useState("");
@@ -359,7 +359,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
   const finishedChiefMessages = useRef(new Set<string>());
   const submitting = useRef(new Set<string>());
   const stoppedChats = useRef(new Set<string>());
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const followBottom = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const streamRef = useRef<HTMLDivElement>(null);
   const msgRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -374,6 +374,33 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
   selectedRef.current = selected;
 
   const chatKey = `${selected.scope}:${selected.id}`;
+  const draft = drafts[chatKey];
+  const composerText = draft?.text || "";
+  const setComposerText = (text: string) =>
+    setDrafts((prev) => ({ ...prev, [chatKey]: { ...prev[chatKey], text } }));
+  const focusComposer = (position: number) => {
+    const input = textareaRef.current;
+    requestAnimationFrame(() => {
+      if (!input?.isConnected) return;
+      input.focus({ preventScroll: true });
+      input.setSelectionRange(position, position);
+    });
+  };
+  const editMessage = (msg: BotChatMessage) => {
+    setDrafts((prev) => ({
+      ...prev,
+      [chatKey]: { text: msg.text, editing: { id: msg.id, previous: prev[chatKey]?.text || "" } },
+    }));
+    focusComposer(msg.text.length);
+  };
+  const finishDraft = () => {
+    const text = draft?.editing?.previous || "";
+    setDrafts((prev) => prev[chatKey] === draft ? { ...prev, [chatKey]: { text } } : prev);
+  };
+  const copyMessage = useCallback(async (msg: BotChatMessage) => {
+    const copied = await window.stark.copyText(msg.text || msg.error || "").catch(() => null);
+    onShowToast(copied?.ok ? "已复制" : "复制失败，请重试。");
+  }, [onShowToast]);
   const activeBot = selected.scope === "bot" ? team.bots.find((b) => b.id === selected.id) || null : null;
   const activeGroup =
     selected.scope === "group" ? team.groups.find((g) => g.id === selected.id) || null : null;
@@ -381,24 +408,32 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
   const botModels = models.some((m) => m.modelId === DEEPSEEK_FLASH.modelId) ? models : [...models, DEEPSEEK_FLASH];
   const nonPrivateBots = team.bots.filter((b) => !b.isPrivate);
   const groupMembers = activeGroup ? nonPrivateBots.filter((b) => activeGroup.memberIds.includes(b.id)) : [];
-  const roster = activeGroup ? groupMembers : nonPrivateBots;
+  const roster = activeGroup ? groupMembers : activeBot?.id === CHIEF_ID ? nonPrivateBots : [];
   const chief = roster.find((b) => b.id === CHIEF_ID);
   const workers = roster.filter((b) => b.id !== CHIEF_ID);
+  const mentionMembers = activeGroup ? groupMembers : workers;
   const hasChief = !!chief && (activeBot?.id === CHIEF_ID || !!activeGroup);
   const autoDelegate = hasChief && (activeBot || activeGroup)?.autoDelegate !== false;
   const chiefIsDefault = activeBot?.id === CHIEF_ID || activeGroup?.adminBotId === CHIEF_ID;
   const resolveTargets = (text: string) => {
-    const { targets, all } = activeGroup
-      ? extractGroupTargets(text, groupMembers, activeGroup.adminBotId)
-      : { targets: [], all: false };
-    const sendToChief = autoDelegate && (activeBot?.id === CHIEF_ID ||
-      (!all && targets.length === 1 && targets[0].id === CHIEF_ID));
-    return { targets, sendToChief };
+    if (!activeGroup && activeBot?.id !== CHIEF_ID) {
+      return { targets: [], sendToChief: false, error: undefined };
+    }
+    const parsed = parseBotMentions(text, mentionMembers);
+    const explicit = parsed.all || parsed.targets.length > 0;
+    const admin = groupMembers.find((m) => m.id === activeGroup?.adminBotId) || groupMembers[0];
+    const targets = !explicit && admin ? [admin] : parsed.targets;
+    const sendToChief = activeBot?.id === CHIEF_ID
+      ? autoDelegate || explicit
+      : autoDelegate && !parsed.all && ((targets.length === 1 && targets[0].id === CHIEF_ID) ||
+          (explicit && wantsChiefReview(text)));
+    const error = parsed.error || (explicit && !parsed.cleanText.trim() ? "请在点名后输入任务内容。" : undefined);
+    return { targets, sendToChief, error };
   };
-  const { targets, sendToChief } = resolveTargets(composerText);
-  const chiefHint = !autoDelegate ? `${chief?.name} 直接回复，不再分派任务。`
+  const { targets, sendToChief, error: mentionError } = resolveTargets(composerText);
+  const chiefHint = !autoDelegate ? `${chief?.name} 直接回复，也可以输入 @ 点名成员。`
     : chiefIsDefault
-      ? `直接发任务，${chief?.name} 会分工并汇总结果。也可以让它招募新成员。`
+      ? `单人任务由成员直接回复，多人协作由 ${chief?.name} 汇总。输入 @ 可以点名。`
       : `单独 @${chief?.name}，让它在群内招募成员、分派任务并汇总结果。`;
   const canSend = sendToChief || backendStatus?.running || (activeBot && usesDeepSeek(activeBot)) ||
     groupMembers.some(usesDeepSeek);
@@ -442,6 +477,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
     setLedgerByKey((prev) => {
       const list = [...(prev[key] || [])];
       const index = list.findIndex((item) => item.id === message.id);
+      if (message.discarded) return { ...prev, [key]: list.filter(item => item.id !== message.id) };
       if (index < 0) list.push(message);
       else list[index] = message;
       return { ...prev, [key]: list };
@@ -569,12 +605,15 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
   }, [updateMessage]);
 
   const currentMessages = ledgerByKey[chatKey] || [];
+  const suggestion = suggestBotPrompt({
+    text: composerText, messages: currentMessages, bot: activeBot, group: activeGroup, members: roster,
+  });
   const lastReply = currentMessages.at(-1);
   const lastRequest = currentMessages.at(-2);
-  const retryRequest = !runningByKey[chatKey] &&
-    lastReply?.botId === CHIEF_ID && !lastReply.delegation?.length &&
-    /HTTP 502\b/.test(lastReply.error || "") && lastRequest?.role === "user" &&
-    resolveTargets(lastRequest.text).sendToChief ? lastRequest.text : undefined;
+  const retryTarget = !runningByKey[chatKey] && lastReply?.botId === CHIEF_ID &&
+    !lastReply.delegation?.length && !lastReply.staffedBotId && /HTTP 502\b/.test(lastReply.error || "") &&
+    lastRequest?.role === "user" ? resolveTargets(lastRequest.text) : undefined;
+  const retryRequest = retryTarget?.sendToChief && !retryTarget.error ? lastRequest?.text : undefined;
   const filteredMessages = useMemo(() => {
     const q = chatSearchQuery.trim().toLowerCase();
     if (!q) return currentMessages;
@@ -585,9 +624,13 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
     );
   }, [currentMessages, chatSearchQuery]);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [currentMessages.length, chatKey]);
+  useLayoutEffect(() => {
+    followBottom.current = true;
+  }, [chatKey]);
+  useLayoutEffect(() => {
+    const el = streamRef.current;
+    if (el && followBottom.current && !chatSearchQuery) el.scrollTop = el.scrollHeight;
+  }, [currentMessages, chatKey, chatSearchQuery]);
 
   const buildBotSystemRules = async (bot: BotProfile, group?: BotGroup | null) => {
     const [bMem, tMem, gMem] = await Promise.all([
@@ -744,8 +787,11 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
       let label = `第 ${nextPart} 段 · 全员上下文已重置（群记录与记忆保留）`;
 
       if (targetArgs) {
-        const members = team.bots.filter((b) => activeGroup.memberIds.includes(b.id));
-        const { targets: matched } = extractGroupTargets(targetArgs, members, "");
+        const { targets: matched, error } = parseBotMentions(targetArgs, groupMembers);
+        if (error) {
+          onShowToast(error);
+          return;
+        }
         if (matched.length > 0) {
           for (const m of matched) delete nextSessions[m.id];
           label = `已为 ${matched.map((m) => m.name).join("、")} 开启新的一段上下文`;
@@ -778,6 +824,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
     try {
       const result = await window.stark.botRunChief({ scope, id, text, defaultModelId });
       receiveChief({ scope, id, message: result.message });
+      if (result.message.discarded) return;
       // Recruitment may complete without opening a Chief session. Only apply
       // additions and an unchanged session slot, keeping edits made during the run.
       const newBots = result.team.bots.filter((b) => !team.bots.some((old) => old.id === b.id));
@@ -824,18 +871,11 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
   const handleSend = async () => {
     const raw = composerText.trim();
     if (!raw || runningByKey[chatKey] || submitting.current.has(chatKey) || chiefRuns.current.has(chatKey)) return;
-    if (!canSend) {
-      onShowToast("底层 Agent 引擎离线，请先检查连接");
-      return;
-    }
-
-    setComposerText("");
-    setMentionOpen(false);
-
     // 1. Check /new-part (and Chinese aliases from DS-Bot)
     const np = parseNewPartCommand(raw);
     if (np.isNewPart) {
       await handleNewPart(np.args);
+      finishDraft();
       return;
     }
 
@@ -851,7 +891,13 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
         });
         setLedgerByKey((prev) => ({ ...prev, [chatKey]: [...(prev[chatKey] || []), sysMsg] }));
         onShowToast("已保存到 MEMORY.md");
+        finishDraft();
       }
+      return;
+    }
+
+    if (mentionError || !canSend) {
+      onShowToast(mentionError || "底层 Agent 引擎离线，请先检查连接");
       return;
     }
 
@@ -879,6 +925,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
     try {
       if (!retryChief) {
         const userMsg = await window.stark.botAppendMessage(selected.scope, selected.id, { role: "user", text: raw });
+        finishDraft();
         setLedgerByKey((prev) => ({ ...prev, [chatKey]: [...(prev[chatKey] || []), userMsg] }));
       }
       if (stoppedChats.current.has(chatKey)) return;
@@ -1000,7 +1047,9 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
 
   const handleBotStreamScroll = () => {
     const el = streamRef.current;
-    if (!el || botUserTurns.length === 0) return;
+    if (!el) return;
+    followBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72;
+    if (!botUserTurns.length) return;
     const anchorY = el.getBoundingClientRect().top + el.clientHeight * 0.34;
     let bestId = botUserTurns[0].id;
     let bestDist = Infinity;
@@ -1017,6 +1066,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
   };
 
   const handleJumpBotTurn = (id: string) => {
+    followBottom.current = false;
     setActiveTurnId(id);
     msgRefs.current[id]?.scrollIntoView({ behavior: "smooth", block: "center" });
     setHighlightedId(id);
@@ -1045,14 +1095,14 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
                 <BotAvatar character={activeBot.character} color={activeBot.color} size={30} />
                 <div style={{ minWidth: 0 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, fontSize: 14 }}>
-                    <span>{activeBot.name}</span>
+                    <span className="sbot-head-name">{activeBot.name}</span>
                     {activeBot.isMain && <Crown size={13} style={{ color: "#f59e0b" }} />}
                     {activeBot.isPrivate && <Lock size={13} style={{ color: "#d97706" }} />}
                     <span style={{ fontSize: 11.5, fontWeight: 450, color: "var(--text-muted)" }}>
                       · 第 {activeBot.partNumber || 1} 段
                     </span>
                   </div>
-                  <div style={{ fontSize: 11.5, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <div className="sbot-head-detail" style={{ fontSize: 11.5, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {activeBot.id === DEEPSEEK_BOT_ID ? DEEPSEEK_LABEL
                       : usesDeepSeek(activeBot) ? DEEPSEEK_FLASH.name
                       : activeBot.modelId || defaultModelId || "默认模型"} · {activeBot.role}
@@ -1069,7 +1119,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
                       ({groupMembers.length})
                     </span>
                   </div>
-                  <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                  <div className="sbot-head-detail" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
                     {autoDelegate && chiefIsDefault ? `${chief?.name} 负责分派与汇总` : "输入 @成员名 点名协作"} · 第 {activeGroup.partNumber || 1} 段
                   </div>
                 </div>
@@ -1081,6 +1131,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
             <button
               className="sbot-chip-btn"
               onClick={() => handleNewPart("")}
+              aria-label="新的一段"
               title="开启新的一段上下文（保留完整历史与记忆）"
             >
               <Scissors size={12.5} />
@@ -1208,6 +1259,16 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
                         >
                           {msg.text}
                         </div>
+                        <div className="sbot-message-actions">
+                          <button className="sbot-action sbot-copy-user" type="button" aria-label="复制我的消息"
+                            title="复制我的消息" onClick={() => copyMessage(msg)}>
+                            <Copy size={14} />
+                          </button>
+                          <button className="sbot-action sbot-edit-user" type="button" aria-label="编辑消息"
+                            title="编辑并重新发送" disabled={!!draft?.editing} onClick={() => editMessage(msg)}>
+                            <Pencil size={14} />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -1216,12 +1277,12 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
                   <BotMessageBubble
                     key={msg.id}
                     msg={msg}
+                    onCopy={copyMessage}
                     onRetry={retryRequest && msg === lastReply ? () => submitMessage(retryRequest, true) : undefined}
                   />
                 );
               })
             )}
-            <div ref={bottomRef} />
           </div>
         </div>
         <ConversationTimeline
@@ -1251,72 +1312,48 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
             </div>
           )}
           <div className="sbot-composer-box">
-            {mentionOpen && activeGroup && (
-              <div className="popover-menu above" style={{ left: 10, width: 250 }}>
-                <div style={{ padding: "4px 10px", fontSize: 11.5, color: "var(--text-muted)" }}>
-                  提及群成员（可多选，依次回复）
-                </div>
-                <button
-                  className="menu-item"
-                  onClick={() => {
-                    setComposerText((prev) => prev.replace(/@[^\s@]*$/, "@所有人 "));
-                    setMentionOpen(false);
-                    textareaRef.current?.focus();
-                  }}
-                >
-                  <span className="menu-item-left">
-                    <Users size={14} />
-                    <span>@所有人</span>
-                  </span>
-                </button>
-                {groupMembers.map((m) => (
-                  <button
-                    key={m.id}
-                    className="menu-item"
-                    onClick={() => {
-                      setComposerText((prev) => prev.replace(/@[^\s@]*$/, `@${m.name} `));
-                      setMentionOpen(false);
-                      textareaRef.current?.focus();
-                    }}
-                  >
-                    <span className="menu-item-left">
-                      <BotAvatar character={m.character} color={m.color} size={20} />
-                      <span>{m.name}</span>
-                      <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>{m.role}</span>
-                    </span>
-                  </button>
-                ))}
+            {draft?.editing && (
+              <div className="sbot-edit-bar">
+                <span>正在编辑 · 发送后保留原消息</span>
+                <button type="button" className="sbot-edit-cancel" onClick={() => {
+                  finishDraft();
+                  focusComposer(draft.editing?.previous.length || 0);
+                }}>取消编辑</button>
               </div>
             )}
-
-            <textarea
-              ref={textareaRef}
-              className="sbot-composer-textarea"
+            <BotComposerInput
+              key={chatKey}
+              inputRef={textareaRef}
               placeholder={
                 autoDelegate && chiefIsDefault
-                  ? `把任务交给 ${chief?.name}，例如“分析销量变化并复核结论”`
+                  ? `把任务交给 ${chief?.name}，也可以输入 @ 点名成员`
                   : activeBot
                   ? `和 ${activeBot.name} 对话...（支持 /new-part 换段、/remember 写入记忆）`
                   : `在 ${activeGroup?.name || "群聊"} 发消息...（输入 @ 点名成员，/goal 设目标）`
               }
               value={composerText}
-              onChange={(e) => {
-                const v = e.target.value;
-                setComposerText(v);
-                if (activeGroup && /(?:^|\s)@[^\s@]*$/.test(v)) setMentionOpen(true);
-                else setMentionOpen(false);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  handleSend();
-                }
-                if (e.key === "Escape") setMentionOpen(false);
-              }}
+              members={mentionMembers}
+              suggestion={suggestion}
+              onChange={setComposerText}
+              onSend={handleSend}
+              onCancelEdit={draft?.editing ? finishDraft : undefined}
             />
 
             <div className="sbot-composer-bar">
               <div className="sbot-slash-hint">
+                {!!mentionMembers.length && (
+                  <button type="button" className="sbot-chip-btn sbot-at" aria-label="点名成员" title="点名成员"
+                    onClick={() => {
+                      const input = textareaRef.current;
+                      const start = input?.selectionStart ?? composerText.length;
+                      const before = composerText.slice(0, start);
+                      const mark = /[a-z0-9_.+-]$/i.test(before) ? " @" : "@";
+                      setComposerText(before + mark + composerText.slice(input?.selectionEnd ?? start));
+                      focusComposer(start + mark.length);
+                    }}>
+                    <AtSign size={14} />
+                  </button>
+                )}
                 <button
                   type="button"
                   className="sbot-chip-btn"
@@ -1678,8 +1715,9 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
                   className="menu-item"
                   style={{ padding: "5px 8px" }}
                   onClick={() => {
-                    setComposerText((prev) => (prev ? `${prev} @${m.name} ` : `@${m.name} `));
-                    textareaRef.current?.focus();
+                    const next = `${composerText ? composerText + " " : ""}@${m.name} `;
+                    setComposerText(next);
+                    focusComposer(next.length);
                   }}
                 >
                   <span className="menu-item-left">

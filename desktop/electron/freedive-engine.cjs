@@ -1,4 +1,5 @@
 const { setTimeout: wait } = require("node:timers/promises");
+const { isDeepStrictEqual } = require("node:util");
 const native = require("./freedive-native.cjs");
 const { createPlanner, deepSeekPlanner } = require("./freedive-planner.cjs");
 
@@ -64,6 +65,9 @@ async function runInstruction({ text, confirm, log, execute, planner, fallback, 
   let controls = [];
   let inspected;
   const steps = [];
+  // Polling for a requested change may legitimately need the full step budget.
+  const polling = /等待|等候|等到|稍等|等.{0,20}(出现|完成|就绪|加载)|轮询|监控|持续检查|\b(wait|waiting|poll|polling|monitor|until)\b/i.test(text);
+  let sameReads = 0;
   if (local) {
     windows = (await perform({ op: "windows" })).windows;
     if (local.op === "windows") return windows.map(w => w.title).join("\n") || "没有可见的应用窗口。";
@@ -85,6 +89,10 @@ async function runInstruction({ text, confirm, log, execute, planner, fallback, 
         instruction: text, preferences: String(cfg.customInstructions || "").slice(0, 4000),
         steps: steps.slice(-6),
       };
+      if (sameReads === 3) {
+        input.feedback = "连续 3 次观察结果没有变化。请利用已有信息判断下一步，无法继续时用 done 说明原因。不要为打破重复而执行无关操作。";
+        log("连续 3 次观察结果相同，正在重新判断下一步…");
+      }
       try {
         action = await planner.next(input, signal);
       } catch (err) {
@@ -132,7 +140,20 @@ async function runInstruction({ text, confirm, log, execute, planner, fallback, 
     }
     // A native action may return a changed window title. Only share metadata
     // from explicitly approved list/inspect requests.
-    steps.push({ action, result: op === "windows" ? { windows } : op === "inspect" ? { controls } : result.text });
+    const observation = op === "windows" ? { windows } : op === "inspect" ? { controls } : null;
+    if (observation && !polling) {
+      const previous = steps.at(-1);
+      const repeated = previous?.action.op === op && (op === "windows" || previous.action.hwnd === hwnd) &&
+        isDeepStrictEqual(previous.result, observation);
+      sameReads = repeated ? sameReads + 1 : 1;
+      if (sameReads >= 4) {
+        const target = op === "windows" ? "窗口列表" : "目标窗口的控件";
+        throw new Error("连续 4 次查看" + target + "，结果没有变化，已停止重复检查。请确认目标已就绪，或明确要求等待。");
+      }
+    } else {
+      sameReads = 0;
+    }
+    steps.push({ action, result: observation || result.text });
     if (delay) await wait(delay, null, { signal });
   }
   throw new Error("已达到 12 步上限，请确认执行结果。");
