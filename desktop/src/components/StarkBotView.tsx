@@ -46,6 +46,9 @@ import { useI18n } from "../i18n";
 
 const DEEPSEEK_BOT_ID = "deepseek-bot";
 const DEEPSEEK_LABEL = "DeepSeek · 自动选择";
+const DEEPSEEK_FLASH = { modelId: "deepseek-flash", name: "DeepSeek · deepseek-flash" };
+const usesDeepSeek = (bot: BotProfile) =>
+  bot.id === DEEPSEEK_BOT_ID || bot.modelId === DEEPSEEK_FLASH.modelId;
 const CHIEF_ID = "chief";
 const ASSIGNMENT_STATUS: Record<BotDelegation["status"], string> = {
   pending: "等待执行", running: "执行中", done: "已完成", failed: "失败", cancelled: "已停止",
@@ -68,20 +71,20 @@ function parseNewPartCommand(text: string): { isNewPart: boolean; args: string }
 
 // Adapted from DS-Bot's mentions.js (Apache-2.0)
 const ALL_MENTION_WORDS = ["all", "everyone", "所有人", "全体"];
-function extractGroupTargets(text: string, members: BotProfile[], adminBotId: string): BotProfile[] {
+function extractGroupTargets(text: string, members: BotProfile[], adminBotId: string) {
   const stripped = text.replace(/```[\s\S]*?```/g, "").replace(/`[^`]*`/g, "");
   const lower = stripped.toLowerCase();
   for (const w of ALL_MENTION_WORDS) {
-    if (lower.includes(`@${w}`)) return members;
+    if (lower.includes(`@${w}`)) return { targets: members, all: true };
   }
   const mentioned: BotProfile[] = [];
   for (const m of members) {
     const pattern = `@${m.name.toLowerCase()}`;
     if (lower.includes(pattern)) mentioned.push(m);
   }
-  if (mentioned.length > 0) return mentioned;
+  if (mentioned.length > 0) return { targets: mentioned, all: false };
   const admin = members.find((m) => m.id === adminBotId) || members[0];
-  return admin ? [admin] : [];
+  return { targets: admin ? [admin] : [], all: false };
 }
 
 interface BotStarterTemplate {
@@ -138,32 +141,6 @@ const BOT_TEMPLATES: BotStarterTemplate[] = [
   },
 ];
 
-// Match only a complete, short member request. Hiring ads and writing tasks
-// must still go to Chief as ordinary messages.
-function requestedBotTemplate(text: string): BotStarterTemplate | undefined {
-  if (text.length > 64) return;
-  const request = text.trim().replace(/[ \t]/g, "");
-  const match = /^(?:@?chief[，,]?)?请?(?:帮我|给我|为我)?(招募一个|(?:新建|创建|添加)(?:一个)?)(AI)?(.+?)(机器人|bot)?吧?[。！!]?$/i.exec(request);
-  if (!match) return;
-  const [, action, ai, role, bot] = match;
-  const explicitBot = !!(ai || bot);
-  if (/^(?:写?文案的?(?:高手|专家|写手)|文案助手|copywriter)$/i.test(role) || (explicitBot && role === "文案")) {
-    const writer = BOT_TEMPLATES.find((tpl) => tpl.name === "Writer");
-    if (!writer) return;
-    return {
-      ...writer,
-      name: "文案高手",
-      role: "营销文案策划与撰写",
-      instructions: "你是团队的文案策划。结合目标受众、渠道和产品卖点，撰写标题、商品详情和推广文案。给出可直接使用的版本，缺少关键信息时先询问，不虚构数据或功效。",
-    };
-  }
-  // Bare occupations such as "招募一个程序员" may refer to a human hire.
-  return BOT_TEMPLATES.find((tpl) =>
-    tpl.name.toLowerCase() === role.toLowerCase() ||
-    ((action !== "招募一个" || explicitBot) && tpl.label.split(" ")[0] === role)
-  );
-}
-
 interface StarkBotViewProps {
   sidebarCollapsed: boolean;
   onExpandSidebar: () => void;
@@ -215,7 +192,7 @@ const DelegationDetails: React.FC<{ tasks: BotDelegation[]; streaming: boolean }
   );
 };
 
-const BotMessageBubble: React.FC<{ msg: BotChatMessage; onDraft?: () => void }> = ({ msg, onDraft }) => {
+const BotMessageBubble: React.FC<{ msg: BotChatMessage; onRetry?: () => void }> = ({ msg, onRetry }) => {
   const [traceOpen, setTraceOpen] = useState(Boolean(msg.streaming));
   const hasTrace = Boolean(msg.thought || (msg.toolCalls && msg.toolCalls.length > 0));
   const timeStr = new Date(msg.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -307,11 +284,11 @@ const BotMessageBubble: React.FC<{ msg: BotChatMessage; onDraft?: () => void }> 
               fontSize: 12.5,
             }}
           >
-            {onDraft ? "上次请求遇到网关错误（HTTP 502）。可以直接在本机创建成员，无需重发。" : msg.error}
-            {onDraft && (
+            {msg.error}
+            {onRetry && (
               <div>
-                <button type="button" className="sbot-chip-btn" onClick={onDraft}>
-                  打开成员草稿
+                <button type="button" className="sbot-chip-btn" onClick={onRetry}>
+                  交给 Chief 重试
                 </button>
               </div>
             )}
@@ -357,7 +334,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
   const [teamMemoryModalOpen, setTeamMemoryModalOpen] = useState(false);
 
   // Create Bot / Group Modals
-  const [newBotModal, setNewBotModal] = useState<"manual" | "chief" | null>(null);
+  const [newBotModal, setNewBotModal] = useState(false);
   const [creatingBot, setCreatingBot] = useState(false);
   const creatingBotRef = useRef(false);
   const [nbName, setNbName] = useState("");
@@ -401,29 +378,33 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
   const activeGroup =
     selected.scope === "group" ? team.groups.find((g) => g.id === selected.id) || null : null;
   const deepSeekMember = team.bots.find((b) => b.id === DEEPSEEK_BOT_ID && !b.isPrivate);
+  const botModels = models.some((m) => m.modelId === DEEPSEEK_FLASH.modelId) ? models : [...models, DEEPSEEK_FLASH];
   const nonPrivateBots = team.bots.filter((b) => !b.isPrivate);
   const groupMembers = activeGroup ? nonPrivateBots.filter((b) => activeGroup.memberIds.includes(b.id)) : [];
   const roster = activeGroup ? groupMembers : nonPrivateBots;
   const chief = roster.find((b) => b.id === CHIEF_ID);
   const workers = roster.filter((b) => b.id !== CHIEF_ID);
   const hasChief = !!chief && (activeBot?.id === CHIEF_ID || !!activeGroup);
-  const autoDelegate = hasChief && workers.length > 0 && (activeBot || activeGroup)?.autoDelegate !== false;
+  const autoDelegate = hasChief && (activeBot || activeGroup)?.autoDelegate !== false;
   const chiefIsDefault = activeBot?.id === CHIEF_ID || activeGroup?.adminBotId === CHIEF_ID;
-  const targets = activeGroup ? extractGroupTargets(composerText, groupMembers, activeGroup.adminBotId) : [];
-  const sendToChief = autoDelegate && (activeBot?.id === CHIEF_ID ||
-    (targets.length === 1 && targets[0].id === CHIEF_ID));
-  const chiefHint = !workers.length
-    ? (activeGroup ? "将其他团队成员加入群聊后即可分派。" : "新建非隐私成员后即可分派。")
-    : !autoDelegate ? `${chief?.name} 直接回复，不再分派任务。`
+  const resolveTargets = (text: string) => {
+    const { targets, all } = activeGroup
+      ? extractGroupTargets(text, groupMembers, activeGroup.adminBotId)
+      : { targets: [], all: false };
+    const sendToChief = autoDelegate && (activeBot?.id === CHIEF_ID ||
+      (!all && targets.length === 1 && targets[0].id === CHIEF_ID));
+    return { targets, sendToChief };
+  };
+  const { targets, sendToChief } = resolveTargets(composerText);
+  const chiefHint = !autoDelegate ? `${chief?.name} 直接回复，不再分派任务。`
     : chiefIsDefault
-      ? `直接发任务，${chief?.name} 会按需分工并汇总结果。`
-      : `单独 @${chief?.name} 即可让它在群内分工并汇总结果。`;
-  const requestedBot = activeBot?.id === CHIEF_ID ? requestedBotTemplate(composerText) : undefined;
-  const canSend = !!requestedBot || sendToChief || backendStatus?.running || activeBot?.id === DEEPSEEK_BOT_ID ||
-    groupMembers.some((b) => b.id === DEEPSEEK_BOT_ID);
+      ? `直接发任务，${chief?.name} 会分工并汇总结果。也可以让它招募新成员。`
+      : `单独 @${chief?.name}，让它在群内招募成员、分派任务并汇总结果。`;
+  const canSend = sendToChief || backendStatus?.running || (activeBot && usesDeepSeek(activeBot)) ||
+    groupMembers.some(usesDeepSeek);
 
   const toggleDelegation = async () => {
-    if (!hasChief || !workers.length || runningByKey[chatKey]) return;
+    if (!hasChief || runningByKey[chatKey]) return;
     const patch = { id: selected.id, autoDelegate: !autoDelegate };
     try {
       if (activeGroup) {
@@ -488,20 +469,16 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
     setNbInstructions(tpl?.instructions || "");
   }, []);
 
-  const openNewBot = useCallback((tpl?: BotStarterTemplate) => {
-    if (creatingBotRef.current) return;
-    applyBotTemplate(tpl);
-    setNbModel("");
-    setNewBotModal(tpl ? "chief" : "manual");
-  }, [applyBotTemplate]);
-
   const closeNewBot = () => {
-    if (!creatingBotRef.current) setNewBotModal(null);
+    if (!creatingBotRef.current) setNewBotModal(false);
   };
 
   useEffect(() => {
     if (modalRequest === "new-bot") {
-      openNewBot();
+      applyBotTemplate();
+      setNbModel(team.bots.find(b => b.id === CHIEF_ID)?.modelId === DEEPSEEK_FLASH.modelId
+        ? DEEPSEEK_FLASH.modelId : "");
+      setNewBotModal(true);
       onClearModalRequest();
     } else if (modalRequest === "new-group") {
       const nonPriv = team.bots.filter((b) => !b.isPrivate);
@@ -513,7 +490,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
       setTeamMemoryModalOpen(true);
       onClearModalRequest();
     }
-  }, [modalRequest, team.bots, onClearModalRequest, openNewBot]);
+  }, [modalRequest, team.bots, onClearModalRequest, applyBotTemplate]);
 
   // Load ledger & memories when selection changes
   useEffect(() => {
@@ -594,10 +571,10 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
   const currentMessages = ledgerByKey[chatKey] || [];
   const lastReply = currentMessages.at(-1);
   const lastRequest = currentMessages.at(-2);
-  const retryDraft = activeBot?.id === CHIEF_ID && !runningByKey[chatKey] &&
+  const retryRequest = !runningByKey[chatKey] &&
     lastReply?.botId === CHIEF_ID && !lastReply.delegation?.length &&
-    /HTTP 502\b/.test(lastReply.error || "") && lastRequest?.role === "user"
-    ? requestedBotTemplate(lastRequest.text) : undefined;
+    /HTTP 502\b/.test(lastReply.error || "") && lastRequest?.role === "user" &&
+    resolveTargets(lastRequest.text).sendToChief ? lastRequest.text : undefined;
   const filteredMessages = useMemo(() => {
     const q = chatSearchQuery.trim().toLowerCase();
     if (!q) return currentMessages;
@@ -620,7 +597,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
     ]);
 
     const parts: string[] = [
-      bot.id === DEEPSEEK_BOT_ID
+      usesDeepSeek(bot)
         ? `你是 Stark 的 F.R.I.D.A.Y 团队成员「${bot.name}」，使用 DeepSeek 模型。你的角色是${bot.role}。`
         : `你是 S.T.A.R.K.（简称 Stark）旗下 F.R.I.D.A.Y 团队中的「${bot.name}」（角色：${bot.role}），由 ${"Shenzhen Doraemon's Pocket Artificial Intelligence Basic Technology Research Co., Ltd."} 研发（公司名请始终使用英文原名，不要翻译成中文）。`,
       bot.instructions ? `【角色指令】\n${bot.instructions}` : "",
@@ -657,7 +634,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
     group?: BotGroup | null
   ) => {
     const key = `${targetScope}:${targetId}`;
-    const deepSeekBot = bot.id === DEEPSEEK_BOT_ID;
+    const deepSeek = usesDeepSeek(bot);
     const cwd = group?.cwd || bot.cwd || activeProject;
     let sid = group ? group.sessionByBot?.[bot.id] || null : bot.acpSessionId;
     const startedAt = Date.now();
@@ -677,14 +654,15 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
 
     let error: string | undefined;
     try {
-      if (!deepSeekBot && !backendStatus?.running) throw new Error("默认 Agent 引擎离线，请检查连接。");
+      if (!deepSeek && !backendStatus?.running) throw new Error("默认 Agent 引擎离线，请检查连接。");
       const session = {
         botSession: true,
-        deepSeekBot,
+        botName: bot.name,
+        deepSeekBot: bot.id === DEEPSEEK_BOT_ID,
         cwd,
         rules: await buildBotSystemRules(bot, group),
         approvalMode: bot.approvalMode || "ask",
-        modelId: bot.modelId || (deepSeekBot ? "" : defaultModelId),
+        modelId: bot.modelId || (deepSeek ? "" : defaultModelId),
         reasoningEffort: bot.reasoningEffort,
       };
       if (stoppedChats.current.has(key)) throw new Error("已停止生成。");
@@ -710,7 +688,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
       activeRunMapRef.current[sid] = slot;
       await window.stark.sendPrompt({ ...session, sessionId: sid, text: promptText });
       if (stoppedChats.current.has(key)) error = "已停止生成。";
-      else if (deepSeekBot && !slot.message.text.trim() && !slot.message.toolCalls?.length) {
+      else if (deepSeek && !slot.message.text.trim() && !slot.message.toolCalls?.length) {
         error = "DeepSeek 没有返回正文，请重试或检查模型提供商配置。";
       }
     } catch (err: any) {
@@ -767,7 +745,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
 
       if (targetArgs) {
         const members = team.bots.filter((b) => activeGroup.memberIds.includes(b.id));
-        const matched = extractGroupTargets(targetArgs, members, "");
+        const { targets: matched } = extractGroupTargets(targetArgs, members, "");
         if (matched.length > 0) {
           for (const m of matched) delete nextSessions[m.id];
           label = `已为 ${matched.map((m) => m.name).join("、")} 开启新的一段上下文`;
@@ -800,28 +778,34 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
     try {
       const result = await window.stark.botRunChief({ scope, id, text, defaultModelId });
       receiveChief({ scope, id, message: result.message });
-      // Only merge the new Chief session. A user may have edited another
-      // member or changed group membership while the workers were running.
-      if (activeGroup) {
-        const sid = result.team.groups.find((g) => g.id === id)?.sessionByBot?.[CHIEF_ID];
-        if (!sid) return;
-        setTeam((current) => ({
-          ...current,
-          groups: current.groups.map((g) =>
-            g.id === id && g.memberIds.includes(CHIEF_ID) &&
-            g.partNumber === activeGroup.partNumber && g.sessionByBot?.[CHIEF_ID] === activeGroup.sessionByBot?.[CHIEF_ID]
-              ? { ...g, sessionByBot: { ...g.sessionByBot, [CHIEF_ID]: sid } } : g
-          ),
-        }));
-      } else if (activeBot) {
-        const sid = result.team.bots.find((b) => b.id === id)?.acpSessionId;
-        if (!sid) return;
-        setTeam((current) => ({
-          ...current,
-          bots: current.bots.map((b) => b.id === id && b.partNumber === activeBot.partNumber &&
-            b.acpSessionId === activeBot.acpSessionId ? { ...b, acpSessionId: sid } : b),
-        }));
-      }
+      // Recruitment may complete without opening a Chief session. Only apply
+      // additions and an unchanged session slot, keeping edits made during the run.
+      const newBots = result.team.bots.filter((b) => !team.bots.some((old) => old.id === b.id));
+      const returnedGroup = activeGroup && result.team.groups.find((g) => g.id === id);
+      const sid = activeGroup ? returnedGroup?.sessionByBot?.[CHIEF_ID]
+        : result.team.bots.find((b) => b.id === CHIEF_ID)?.acpSessionId;
+      setTeam((current) => {
+        const additions = newBots.filter((b) => !current.bots.some((existing) => existing.id === b.id));
+        const bots = [...current.bots, ...additions];
+        const currentChief = bots.find((b) => b.id === CHIEF_ID);
+        const sameChief = currentChief?.modelId === chief?.modelId && currentChief?.partNumber === chief?.partNumber;
+        if (activeBot && sid && sameChief && currentChief?.acpSessionId === activeBot.acpSessionId) {
+          return { ...current, bots: bots.map((b) => b.id === id ? { ...b, acpSessionId: sid } : b) };
+        }
+        if (!activeGroup || !returnedGroup) return { ...current, bots };
+        const groups = current.groups.map((g) => {
+          if (g.id !== id || !g.memberIds.includes(CHIEF_ID)) return g;
+          const joined = returnedGroup.memberIds.filter((member) =>
+            !activeGroup.memberIds.includes(member) && !g.memberIds.includes(member) &&
+            bots.some((b) => b.id === member && !b.isPrivate)
+          );
+          const sessionByBot = sid && sameChief && g.partNumber === activeGroup.partNumber &&
+            g.sessionByBot?.[CHIEF_ID] === activeGroup.sessionByBot?.[CHIEF_ID]
+            ? { ...g.sessionByBot, [CHIEF_ID]: sid } : g.sessionByBot;
+          return { ...g, memberIds: [...g.memberIds, ...joined], sessionByBot };
+        });
+        return { ...current, bots, groups };
+      });
     } catch (err: any) {
       const error = (err?.message || "自动分派失败，请重试。").replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
       const messageId = chiefRuns.current.get(chatKey);
@@ -847,12 +831,6 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
 
     setComposerText("");
     setMentionOpen(false);
-
-    // A draft is local. Only the confirmed save is recorded in the conversation.
-    if (requestedBot) {
-      openNewBot(requestedBot);
-      return;
-    }
 
     // 1. Check /new-part (and Chinese aliases from DS-Bot)
     const np = parseNewPartCommand(raw);
@@ -889,15 +867,22 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
       }
     }
 
+    await submitMessage(raw);
+  };
+
+  const submitMessage = async (raw: string, retryChief = false) => {
+    if (runningByKey[chatKey] || submitting.current.has(chatKey) || chiefRuns.current.has(chatKey)) return;
     submitting.current.add(chatKey);
     stoppedChats.current.delete(chatKey);
     setRunningByKey((prev) => ({ ...prev, [chatKey]: true }));
 
     try {
-      const userMsg = await window.stark.botAppendMessage(selected.scope, selected.id, { role: "user", text: raw });
-      setLedgerByKey((prev) => ({ ...prev, [chatKey]: [...(prev[chatKey] || []), userMsg] }));
+      if (!retryChief) {
+        const userMsg = await window.stark.botAppendMessage(selected.scope, selected.id, { role: "user", text: raw });
+        setLedgerByKey((prev) => ({ ...prev, [chatKey]: [...(prev[chatKey] || []), userMsg] }));
+      }
       if (stoppedChats.current.has(chatKey)) return;
-      if (sendToChief) {
+      if (retryChief || sendToChief) {
         await runChief(raw);
       } else if (selected.scope === "bot" && activeBot) {
         await runBotTurn(activeBot, raw, "bot", activeBot.id, null);
@@ -971,18 +956,9 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
         return;
       }
       setTeam(saved.team);
-      setNewBotModal(null);
+      setNewBotModal(false);
       onShowToast(`已创建 F.R.I.D.A.Y：${saved.bot.name}`);
-      if (newBotModal === "manual") {
-        setSelected({ scope: "bot", id: saved.bot.id });
-      } else if (!saved.bot.isPrivate) {
-        const key = `bot:${CHIEF_ID}`;
-        await window.stark.botAppendMessage("bot", CHIEF_ID, {
-          role: "system", text: `已创建团队成员「${saved.bot.name}」`,
-        }).then((message) => {
-          setLedgerByKey((prev) => ({ ...prev, [key]: [...(prev[key] || []), message] }));
-        }).catch(() => onShowToast("成员已创建，但未能写入对话记录。"));
-      }
+      setSelected({ scope: "bot", id: saved.bot.id });
     } catch {
       onShowToast("无法保存成员，请检查团队目录。");
     } finally {
@@ -1077,7 +1053,9 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
                     </span>
                   </div>
                   <div style={{ fontSize: 11.5, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {activeBot.id === DEEPSEEK_BOT_ID ? DEEPSEEK_LABEL : activeBot.modelId || defaultModelId || "默认模型"} · {activeBot.role}
+                    {activeBot.id === DEEPSEEK_BOT_ID ? DEEPSEEK_LABEL
+                      : usesDeepSeek(activeBot) ? DEEPSEEK_FLASH.name
+                      : activeBot.modelId || defaultModelId || "默认模型"} · {activeBot.role}
                   </div>
                 </div>
               </>
@@ -1196,7 +1174,9 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
                 </div>
                 <div style={{ fontSize: 13, color: "var(--text-secondary)", maxWidth: 440, lineHeight: 1.6 }}>
                   {autoDelegate
-                    ? `${chiefHint} 可协作成员包括${workers.map((b) => b.name).join("、")}。你可以展开分派明细，查看每个成员的任务和结果。`
+                    ? workers.length
+                      ? `${chiefHint} 可协作成员包括${workers.map((b) => b.name).join("、")}。展开分派明细可以查看每位成员的结果。`
+                      : `${chiefHint} 例如“帮我招募一个写文案高手”。`
                     : activeBot
                     ? `${activeBot.role}。每个 F.R.I.D.A.Y 保持一条持久连续对话与长期记忆（MEMORY.md）；随时输入 /new-part 换段或 /remember 写入长期记忆。`
                     : `群聊包含 ${groupMembers.length} 位 F.R.I.D.A.Y 成员。直接发消息由群管理员回复，或输入 @名字 点名多位成员协作；输入 /goal 设定阶段目标。`}
@@ -1236,7 +1216,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
                   <BotMessageBubble
                     key={msg.id}
                     msg={msg}
-                    onDraft={retryDraft && msg === lastReply ? () => openNewBot(retryDraft) : undefined}
+                    onRetry={retryRequest && msg === lastReply ? () => submitMessage(retryRequest, true) : undefined}
                   />
                 );
               })
@@ -1260,7 +1240,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
                 role="switch"
                 aria-checked={autoDelegate}
                 aria-describedby="sbot-delegation-hint"
-                disabled={!workers.length || runningByKey[chatKey]}
+                disabled={runningByKey[chatKey]}
                 onClick={toggleDelegation}
                 title={workers.map((b) => b.name).join("、") || chiefHint}
               >
@@ -1473,6 +1453,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
               <select
                 className="text-input"
                 value={activeBot.modelId || ""}
+                disabled={runningByKey[chatKey]}
                 onChange={async (e) => {
                   const saved = await window.stark.botSaveBot({
                     id: activeBot.id,
@@ -1480,11 +1461,20 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
                     acpSessionId: null,
                   });
                   setTeam(saved.team);
+                  if (saved.bot.partNumber !== activeBot.partNumber) {
+                    const history = await window.stark.botGetLedger("bot", activeBot.id);
+                    const divider = history.find((m) => m.role === "part-divider" && m.partNumber === saved.bot.partNumber);
+                    if (divider) setLedgerByKey((prev) => {
+                      const messages = prev[chatKey] || [];
+                      if (messages.some((m) => m.id === divider.id)) return prev;
+                      return { ...prev, [chatKey]: [...messages, divider] };
+                    });
+                  }
                   onShowToast("已更新 F.R.I.D.A.Y 模型，将在下一轮生效");
                 }}
               >
                 <option value="">跟随默认模型 ({defaultModelId || "Auto"})</option>
-                {models.map((m) => (
+                {botModels.map((m) => (
                   <option key={m.modelId} value={m.modelId}>
                     {m.name || m.modelId}
                   </option>
@@ -1822,16 +1812,10 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
           <div className="provider-modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="profile-modal-head">
               <span className="profile-modal-title">新建 F.R.I.D.A.Y</span>
-              <button className="profile-modal-close" disabled={creatingBot} onClick={closeNewBot} aria-label="关闭成员草稿">
+              <button className="profile-modal-close" disabled={creatingBot} onClick={closeNewBot} aria-label="关闭新建成员窗口">
                 <X size={16} />
               </button>
             </div>
-
-            {newBotModal === "chief" && (
-              <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>
-                已为你填好成员草稿。确认并点击“创建 F.R.I.D.A.Y”后才会加入团队。
-              </div>
-            )}
 
             <div className="provider-preset-strip" style={{ justifyContent: "flex-start" }}>
               {BOT_TEMPLATES.map((tpl) => (
@@ -1897,7 +1881,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
 
             <select className="text-input" value={nbModel} onChange={(e) => setNbModel(e.target.value)}>
               <option value="">跟随默认模型 ({defaultModelId || "Auto"})</option>
-              {models.map((m) => (
+              {botModels.map((m) => (
                 <option key={m.modelId} value={m.modelId}>
                   {m.name || m.modelId}
                 </option>

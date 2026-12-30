@@ -5,6 +5,23 @@ const { isBotSession } = require("./deepseek-bot.cjs");
 const { rememberBotSession } = require("./bot-service.cjs");
 const { buildStarkSystemPrompt } = require("./stark-system-prompt.cjs");
 
+const usesDeepSeek = opts => Boolean(opts.deepSeekBot || opts.modelId === "deepseek-flash");
+
+async function completePlan(client, opts, stillCurrent) {
+  try {
+    return await client.complete(opts.system, opts.input, opts.signal);
+  } catch (err) {
+    // Only this tool-free request is safe to replay. Some gateways fail to
+    // buffer the answer but serve the same request as a stream.
+    if (![502, 503, 504].includes(err.status)) throw err;
+    opts.signal.throwIfAborted();
+    opts.onRetry?.(err.status);
+    await delay(500, undefined, { signal: opts.signal });
+    if (!stillCurrent()) throw new Error("模型服务配置已变更，请重新提交任务。");
+    return client.complete(opts.system, opts.input, opts.signal, { stream: true });
+  }
+}
+
 function metaFor(opts) {
   const meta = { systemPromptOverride: buildStarkSystemPrompt(opts.rules), noReplay: true };
   if (opts.modelId) meta.modelId = opts.modelId;
@@ -45,6 +62,18 @@ class BotRuntime {
   }
 
   async plan(opts) {
+    if (usesDeepSeek(opts)) {
+      opts.signal.throwIfAborted();
+      const bot = this.deepSeekBot;
+      const model = await bot.prepare();
+      const ready = bot.ready;
+      const provider = {
+        id: "deepseek", authMode: "none", models: [model], baseUrl: bot.proxy.routes.get("deepseek"),
+      };
+      const client = createTextClient({ activeProviderId: provider.id, providers: [provider] }, bot.proxy);
+      if (!client) throw new Error("DeepSeek 服务未就绪，请检查模型提供商配置。");
+      return completePlan(client, opts, () => bot.ready === ready);
+    }
     const store = this.readStore(true);
     const active = store.providers.find(p => p.id === store.activeProviderId);
     if (active) {
@@ -52,24 +81,11 @@ class BotRuntime {
         ? active.models?.find(m => makeCatalogKey(active.id, m) === opts.modelId) : active.models?.[0];
       if (!model) throw new Error("Chief 的模型不属于当前服务商，请在成员设置中重新选择。");
       const client = createTextClient(store, this.proxy, fetch, model);
-      if (client) {
-        try {
-          return await client.complete(opts.system, opts.input, opts.signal);
-        } catch (err) {
-          // Only this tool-free request is safe to replay. Some GPT gateways
-          // fail to buffer the answer but serve the same request as a stream.
-          if (![502, 503, 504].includes(err.status)) throw err;
-          opts.signal.throwIfAborted();
-          opts.onRetry?.(err.status);
-          await delay(500, undefined, { signal: opts.signal });
-          const current = this.readStore(true);
-          if (current.activeProviderId !== active.id ||
-              !current.providers.find(p => p.id === active.id)?.models?.includes(model)) {
-            throw new Error("模型服务配置已变更，请重新提交任务。");
-          }
-          return client.complete(opts.system, opts.input, opts.signal, { stream: true });
-        }
-      }
+      if (client) return completePlan(client, opts, () => {
+        const current = this.readStore(true);
+        return current.activeProviderId === active.id &&
+          current.providers.find(p => p.id === active.id)?.models?.includes(model);
+      });
     }
     // Built-in providers expose inference only through the installed agent.
     return this.turn({
@@ -79,7 +95,7 @@ class BotRuntime {
   }
 
   async start(opts) {
-    if (opts.deepSeekBot) return this.deepSeekBot.start(opts);
+    if (usesDeepSeek(opts)) return this.deepSeekBot.start(opts);
     const cwd = opts.cwd || this.root;
     const session = await this.bridge.request("session/new", { cwd, mcpServers: [], _meta: metaFor(opts) });
     if (!session.sessionId) throw new Error("无法创建团队会话。");
@@ -91,7 +107,10 @@ class BotRuntime {
   async send(opts) {
     const { sessionId, modelId, signal } = opts;
     signal?.throwIfAborted();
-    if (isBotSession(sessionId) || opts.deepSeekBot) return this.deepSeekBot.send(opts);
+    if (isBotSession(sessionId) !== usesDeepSeek(opts)) {
+      throw new Error("机器人会话与当前模型不匹配，请换段后重试。");
+    }
+    if (usesDeepSeek(opts)) return this.deepSeekBot.send(opts);
     rememberBotSession(sessionId);
     const cwd = opts.cwd || this.root;
     const meta = metaFor(opts);
@@ -132,9 +151,10 @@ class BotRuntime {
   async turn(opts) {
     const { signal } = opts;
     signal.throwIfAborted();
-    const id = opts.sessionId || (await this.start(opts)).sessionId;
+    const resume = opts.sessionId && isBotSession(opts.sessionId) === usesDeepSeek(opts);
+    const id = resume ? opts.sessionId : (await this.start(opts)).sessionId;
     signal.throwIfAborted();
-    if (!opts.sessionId) opts.onSession?.(id);
+    if (!resume) opts.onSession?.(id);
     if (this.collectors.has(id)) throw new Error("该成员会话正在执行任务。");
     let output = "";
     this.collectors.set(id, text => {

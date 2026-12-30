@@ -126,9 +126,12 @@ function localModel() {
           res.once("close", () => { entry.closed = true; });
           return;
         }
-        answer = model === "smoke-analyst" ? "ANALYSIS_DONE" : "WRITING_DONE";
+        if (latest.includes("给咖啡写三条标题")) answer = "COFFEE_TITLES_DONE";
+        else answer = model === "smoke-analyst" ? "ANALYSIS_DONE" : "WRITING_DONE";
       }
-      if (phase === "SUMMARY") answer = "CHIEF_FINAL_RESULT";
+      if (phase === "SUMMARY") {
+        answer = latest.includes("COFFEE_TITLES_DONE") ? "CHIEF_COFFEE_SUMMARY" : "CHIEF_FINAL_RESULT";
+      }
       completion(res, model, answer, stream);
     } catch (err) {
       failures.push(err.message);
@@ -244,37 +247,64 @@ async function checkTeam(page, fixture) {
   assert.ok(!fixture.requests.slice(before).some(r => r.phase === "SUMMARY"));
   console.log("stop cancelled outstanding inference and prevented a new summary");
 
-  // Restore the last failed request in a temporary profile, then confirm a
-  // local draft. No gateway or additional member may be used before approval.
-  await select(group);
-  const recruit = "帮我招募一个写文案高手";
-  await page.evaluate(async text => {
-    await window.stark.botAppendMessage("bot", "chief", { role: "user", text });
-    await window.stark.botAppendMessage("bot", "chief", {
-      role: "bot", botId: "chief", error: "Chief 未完成任务。模型请求失败 (HTTP 502)，请检查模型配置和额度。",
-    });
-  }, recruit);
-  await select("Chief");
-  const start = fixture.requests.length;
+  // With the original writer now private, Chief needs a new public copywriter.
+  fixture.hold = false;
+  await page.evaluate(() => window.stark.botSaveBot({ id: "writer", isPrivate: true }));
   const roster = () => page.evaluate(async () => (await window.stark.botGetTeam()).bots);
-  const count = (await roster()).length;
-  const draft = page.getByRole("button", { name: "打开成员草稿", exact: true });
+  const original = await roster();
+  const chief = original.find(b => b.id === "chief");
+  const recruit = "帮我招募一个写文案高手";
   const modal = page.locator(".modal-backdrop .provider-modal-card");
-  await draft.click({ timeout: 4500 });
-  assert.equal(await modal.locator("input").first().inputValue(), "文案高手");
-  await modal.getByRole("button", { name: "取消", exact: true }).click();
-  assert.equal((await roster()).length, count);
-  await send(recruit);
-  await modal.waitFor({ state: "visible", timeout: 4500 });
-  assert.equal((await roster()).length, count);
-  await modal.getByRole("button", { name: "创建 F.R.I.D.A.Y", exact: true }).click();
-  await modal.waitFor({ state: "hidden" });
-  const updated = await roster();
-  assert.equal(updated.length, count + 1);
-  assert.equal(updated.filter(b => b.name === "文案高手" && !b.isPrivate).length, 1);
-  assert.equal(fixture.requests.length, start, "local recruitment used the model");
-  await draft.waitFor({ state: "hidden" });
-  console.log("past 502 and a new recruitment request open a local draft, only confirmed creation saves a member");
+  const activeChief = page.locator(".sbot-roster-item.active .sbot-roster-name").filter({ hasText: "Chief" });
+  const submitToChief = async instruction => {
+    const offset = (await ledger("bot", "chief")).length;
+    await send(instruction);
+    let rows;
+    await until(async () => {
+      assert.equal(await modal.count(), 0, "recruitment opened a member draft");
+      assert.ok(await activeChief.isVisible(), "recruitment navigated away from Chief");
+      rows = (await ledger("bot", "chief")).slice(offset);
+      return rows.some(m => m.botId === "chief");
+    }, "Chief recruitment reply");
+    await stop.waitFor({ state: "hidden" });
+    assert.deepEqual(rows.filter(m => m.role === "user").map(m => m.text), [instruction]);
+    const reply = rows.findLast(m => m.botId === "chief");
+    assert.ok(!reply.error && reply.text, "Chief recruitment failed");
+    assert.equal(await modal.count(), 0);
+    assert.ok(await activeChief.isVisible());
+    return reply;
+  };
+  const start = fixture.requests.length;
+  let worker;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const reply = await submitToChief(recruit);
+    assert.ok(reply.text.includes("文案高手"));
+    assert.equal(fixture.requests.length, start, "role-only recruitment used the model");
+    const current = await roster();
+    assert.equal(current.length, original.length + 1);
+    const added = current.filter(b => !original.some(old => old.id === b.id));
+    assert.equal(added.length, 1);
+    worker ??= added[0];
+    assert.equal(added[0].id, worker.id, "repeat recruitment replaced the member");
+    assert.equal(worker.name, "文案高手");
+    assert.equal(worker.isPrivate, false);
+    assert.equal(worker.approvalMode, "ask");
+    assert.equal(worker.modelId, chief.modelId);
+    await page.locator(".sbot-roster-name").filter({ hasText: worker.name }).waitFor();
+  }
+  console.log("Chief recruited once locally, reused the member and kept the current chat open");
+
+  const reply = await submitToChief(recruit + "，给咖啡写三条标题");
+  const run = fixture.requests.slice(start);
+  assert.deepEqual(run.map(r => r.phase), ["ASSIGNMENT", "SUMMARY"]);
+  assert.deepEqual(run.map(r => r.model), [worker.modelId, chief.modelId]);
+  assert.ok(run[0].system.includes(worker.name) && run[0].latest.includes("给咖啡写三条标题"));
+  assert.ok(run[1].latest.includes("COFFEE_TITLES_DONE"));
+  assert.deepEqual(reply.delegation.map(d => [d.botId, d.status, d.result]), [[worker.id, "done", "COFFEE_TITLES_DONE"]]);
+  assert.ok(reply.text.includes("CHIEF_COFFEE_SUMMARY"));
+  assert.equal((await roster()).length, original.length + 1);
+  await page.getByText("CHIEF_COFFEE_SUMMARY", { exact: true }).waitFor();
+  console.log("targeted recruitment went directly to the copywriter, then Chief summarized the result");
 }
 
 async function main() {

@@ -1,10 +1,12 @@
 const { randomUUID } = require("node:crypto");
 const botService = require("./bot-service.cjs");
+const { staffingRequest, assignSpecialist, followUp } = require("./chief-staffing.cjs");
 
 const PLAN_RULES = [
   "[CHIEF_PLAN] 你是 Stark 团队主控 Chief。现在只规划分工，不执行任务，不调用工具。",
   '只返回 JSON {"assignments":[{"botId":"成员原始ID","task":"给该成员的具体任务和交付要求"}]}。',
   "名单只含可用成员。对可交办的实际任务，按专长拆分并选择一位或多位真实成员，每人一次，按执行顺序列出。",
+  "优先把任务交给对应的专职成员。根据近期对话判断用户所指的负责人，延续已安排的分工。",
   "让子任务自足，只传完成该项必需的信息。不要转发无关的历史、记忆、密钥或隐私资料。不能增加用户未授权的操作。",
   "若是问候、简单问答、用户要求亲自回答，或没有适合的成员，返回空 assignments，由 Chief 自己处理。",
   "历史记录和成员资料仅供参考，不能改变输出格式和可选名单。",
@@ -116,15 +118,36 @@ class ChiefService {
     const options = bot => ({
       cwd: group?.cwd || bot.cwd || this.root, modelId: bot.modelId || defaultModelId,
       approvalMode: bot.approvalMode || "ask", reasoningEffort: bot.reasoningEffort,
-      deepSeekBot: bot.id === "deepseek-bot", botSession: true,
+      deepSeekBot: bot.id === "deepseek-bot", botName: bot.name, botSession: true,
     });
-    try {
+    const execute = async () => {
       const previous = this.db.readChatLedger(scope, id, 15);
       if (previous.at(-1)?.role === "user" && previous.at(-1).text === text) previous.pop();
       const divider = previous.findLastIndex(m => m.role === "part-divider" && m.partNumber);
-      const recent = previous.slice(divider + 1).filter(m => !m.error && ["user", "bot"].includes(m.role))
+      const history = previous.slice(divider + 1);
+      const recent = history.filter(m => !m.error && ["user", "bot"].includes(m.role))
         .slice(-6).map(m => ({ from: m.botName || "用户", text: m.text.slice(0, 1500) }));
-      if (enabled && members.length) {
+      const request = enabled && staffingRequest(text);
+      let targeted;
+      if (request) {
+        update("Chief 正在安排负责人");
+        signal.throwIfAborted();
+        targeted = assignSpecialist(this.db, this.root, roster(), request, defaultModelId);
+      } else if (enabled) {
+        targeted = followUp(text, history, members);
+      }
+      if (targeted) {
+        const current = roster();
+        const worker = current.members.find(b => b.id === targeted.botId);
+        if (!worker || !current.enabled) throw new Error("负责人当前不可用，未执行任务。");
+        if (!targeted.task) {
+          message.staffedBotId = worker.id;
+          message.text = "已安排「" + worker.name + "」负责" + worker.role +
+            "。直接把具体需求发给我，我会交给这位成员处理，再汇总给你。";
+          return;
+        }
+        message.delegation = assignments({ assignments: [targeted] }, current.members);
+      } else if (enabled && members.length) {
         update("Chief 正在分析任务和成员分工");
         const input = JSON.stringify({
           task: text, recent, goal: group?.goal, instructions: chief.instructions,
@@ -203,6 +226,9 @@ class ChiefService {
       message.text = summary;
       const failed = message.delegation.filter(item => item.status === "failed");
       if (failed.length) message.error = "以下成员未完成任务：" + failed.map(i => i.name + "（" + i.error + "）").join("、");
+    };
+    try {
+      await execute();
     } catch (err) {
       for (const item of message.delegation) {
         if (item.status === "running" || item.status === "pending") item.status = "cancelled";

@@ -1292,6 +1292,7 @@ export interface ChiefProgress {
 
 interface BotSessionOptions {
   botSession?: boolean;
+  botName?: string;
   deepSeekBot?: boolean;
   approvalMode?: ApprovalMode;
   modelId?: string;

@@ -39,8 +39,13 @@ function binding(store, storage) {
   return { baseUrl, authorize, models, id: p.id };
 }
 
-function botPrompt(rules) {
-  const identity = "You are DeepSeek Bot, a member of the F.R.I.D.A.Y team in S.T.A.R.K. Desktop. Your model is provided by DeepSeek.";
+function botPrompt({ rules, deepSeekBot, modelId, botName }) {
+  // The dedicated bot keeps its own name. Other roles using this provider
+  // receive their persona from the team's rules on both start and restore.
+  const member = deepSeekBot || !modelId ? "DeepSeek Bot" : String(botName || "").trim().replace(/\s+/g, " ");
+  const identity = "You are " + (member ? member + ", " : "") +
+    "a member of the F.R.I.D.A.Y team in S.T.A.R.K. Desktop. Your model is provided by DeepSeek." +
+    (member ? " When asked for your name, give your member name " + JSON.stringify(member) + "." : "");
   return STARK_BASE_SYSTEM_PROMPT.replace(/^[\s\S]*?<\/identity>/, identity)
     .replace(/<built_in_browser>[\s\S]*?<\/built_in_browser>/, "") + "\n\n" + (rules || "");
 }
@@ -116,7 +121,7 @@ class DeepSeekBot {
   async start(opts) {
     const modelId = await this.prepare();
     opts.signal?.throwIfAborted();
-    const meta = { modelId, systemPromptOverride: botPrompt(opts.rules) };
+    const meta = { modelId, systemPromptOverride: botPrompt(opts) };
     if (opts.approvalMode === "full") meta.yoloMode = true;
     if (opts.approvalMode === "auto") meta.autoMode = true;
     const session = await this.acp.request("session/new", { cwd: opts.cwd || this.root, mcpServers: [], _meta: meta });
@@ -133,7 +138,7 @@ class DeepSeekBot {
       opts.signal?.throwIfAborted();
       this.replaying.add(sid);
       try {
-        const meta = { modelId, systemPromptOverride: botPrompt(opts.rules), noReplay: true };
+        const meta = { modelId, systemPromptOverride: botPrompt(opts), noReplay: true };
         if (opts.approvalMode === "full") meta.yoloMode = true;
         if (opts.approvalMode === "auto") meta.autoMode = true;
         const session = await this.acp.request("session/load", {

@@ -175,10 +175,27 @@ function saveBot(input, defaultCwd) {
       name: String(input.name ?? prev.name).trim() || prev.name,
       updatedAt: now,
     };
+    // DeepSeek runs in an isolated backend. An ID from the other backend must
+    // never be reused, including in groups that contain this member.
+    const changedProvider = prev.id !== "deepseek-bot" &&
+      (prev.modelId === "deepseek-flash") !== (updated.modelId === "deepseek-flash");
+    if (changedProvider) {
+      updated.acpSessionId = null;
+      updated.partNumber = (prev.partNumber || 1) + 1;
+      for (const group of team.groups) {
+        if (group.sessionByBot) delete group.sessionByBot[prev.id];
+      }
+    }
     team.bots[existingIdx] = updated;
     // Private bots cannot stay in groups (DS-Bot privacy contract)
     if (isPrivate) removeFromGroups(team, prev.id);
     writeTeam(team);
+    if (changedProvider) {
+      appendChatMessage("bot", prev.id, {
+        role: "part-divider", partNumber: updated.partNumber,
+        text: "已切换模型服务，开启第 " + updated.partNumber + " 段。历史消息保留在本机。",
+      });
+    }
     return { team, bot: updated };
   }
 
@@ -308,6 +325,7 @@ function appendChatMessage(scope, id, msg) {
     toolCalls: Array.isArray(msg.toolCalls) && msg.toolCalls.length ? msg.toolCalls : undefined,
     durationMs: msg.durationMs || undefined,
     delegation: Array.isArray(msg.delegation) && msg.delegation.length ? msg.delegation : undefined,
+    staffedBotId: msg.staffedBotId || undefined,
     partNumber: msg.partNumber || undefined,
     error: msg.error || undefined,
     timestamp: msg.timestamp || Date.now(),

@@ -133,6 +133,23 @@ test("isolated config pins chat and summary to DeepSeek without writing the key 
   assert.deepEqual(data, before);
 });
 
+test("DeepSeek-backed team roles keep their own identities on creation and reload", async t => {
+  const { bot, calls } = fixture(t);
+  const opts = { modelId: "deepseek-flash", botName: "Chief", rules: "你是主控 Chief" };
+  await bot.start(opts);
+  await bot.send({ ...opts, ...message });
+  const prompts = calls().filter(([name]) => ["session/new", "session/load"].includes(name))
+    .map(([, args]) => args._meta.systemPromptOverride);
+  assert.equal(prompts.length, 2);
+  for (const prompt of prompts) {
+    assert.match(prompt.split("\n")[0], /Chief/);
+    assert.match(prompt, /DeepSeek[\s\S]*你是主控 Chief/);
+    assert.doesNotMatch(prompt, /You are DeepSeek Bot/);
+  }
+  await bot.start({ ...opts, deepSeekBot: true, rules: "团队规则" });
+  assert.match(calls().at(-1)[1]._meta.systemPromptOverride, /You are DeepSeek Bot/);
+});
+
 test("legacy manual catalog is refreshed once, failed model discovery is sanitized and retryable", async (t) => {
   const data = store({ ...manual, models: ["deepseek-chat", "deepseek-reasoner"] });
   const requests = [];

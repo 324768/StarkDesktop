@@ -32,6 +32,28 @@ test("team and transient worker session IDs stay out of the workspace after rest
   assert.deepEqual([...restored.botSessionIds()].sort(), ["chief-dm", "chief-group", "temporary-worker"]);
 });
 
+test("switching the bot provider resets its own sessions while keeping history and other members intact", t => {
+  const { service, home } = fixture(t);
+  const { bot } = service.saveBot({ name: "文案高手", instructions: "writer", modelId: "gateway/model" }, home);
+  service.saveBot({ id: bot.id, acpSessionId: "stale-dm" }, home);
+  const { group } = service.saveGroup({ name: "Market", memberIds: ["chief", bot.id] }, home);
+  service.saveGroup({ id: group.id, sessionByBot: { chief: "kept", [bot.id]: "stale-group" } }, home);
+  service.appendChatMessage("bot", bot.id, { role: "user", text: "old" });
+  const switched = service.saveBot({ id: bot.id, modelId: "deepseek-flash" }, home);
+  assert.equal(switched.bot.acpSessionId, null);
+  assert.equal(switched.bot.instructions, "writer");
+  assert.deepEqual(switched.team.groups[0].sessionByBot, { chief: "kept" });
+  assert.equal(service.readChatLedger("bot", bot.id)[0].text, "old");
+  assert.equal(switched.bot.partNumber, 2);
+  assert.equal(service.readChatLedger("bot", bot.id).at(-1).partNumber, 2);
+  service.saveBot({ id: bot.id, acpSessionId: "dsbot:new" }, home);
+  const same = service.saveBot({ id: bot.id, modelId: "deepseek-flash" }, home);
+  assert.equal(same.bot.acpSessionId, "dsbot:new");
+  assert.equal(same.bot.partNumber, 2);
+  const back = service.saveBot({ id: bot.id, modelId: "" }, home);
+  assert.equal(back.bot.acpSessionId, null);
+});
+
 test("new teams get a separate DeepSeek Bot, edits and explicit deletion survive reload", (t) => {
   const { service, home } = fixture(t);
   const first = service.readTeam(home);

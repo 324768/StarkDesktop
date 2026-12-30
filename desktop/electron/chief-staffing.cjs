@@ -1,0 +1,83 @@
+// Only a direct request from the user can change the roster. A planner's
+// output, a member's response and quoted messages never enter this parser.
+const specialties = [
+  {
+    match: /^(?:写?文案的?(?:高手|专家|写手|助手|策划)?|写手|writer|copywriter)$/i,
+    existing: /文案|写手|copywriter|\bwriter\b/i,
+    name: "文案高手", role: "营销文案策划与撰写", character: "spark", color: "tangerine",
+    instructions: "结合产品卖点、受众与渠道撰写标题、商品详情和推广文案。交付可直接使用的版本，不虚构数据或功效。",
+  },
+  {
+    match: /^(?:开发工程师|程序员|coder)$/i, existing: /开发工程师|程序员|\bcoder\b/i,
+    name: "程序员", role: "开发工程师", character: "cube", color: "sky",
+  },
+  {
+    match: /^(?:审查员|代码审查员|reviewer)$/i, existing: /代码审查|审查员|\breviewer\b/i,
+    name: "审查员", role: "代码与架构审查", character: "prism", color: "violet",
+  },
+  {
+    match: /^(?:研究员|研究助手|researcher)$/i, existing: /研究员|研究助手|\bresearcher\b/i,
+    name: "研究员", role: "资料检索与技术调研", character: "orbit", color: "aurora",
+  },
+];
+
+function specialtyFor(label) {
+  const role = label.trim().replace(/(?:机器人|bot)?吧?$/i, "").trim();
+  const known = specialties.find(s => s.match.test(role));
+  if (known) return known;
+  if (/^(?:运营|美工|剪辑|[\p{Script=Han}a-zA-Z]{1,12}(?:师|专家|高手|助理|分析员|运营|剪辑|策划|顾问))$/u.test(role)) {
+    return { name: role, role, character: "star", color: "sky" };
+  }
+}
+
+function staffingRequest(text) {
+  const request = text.trim().replace(/^@?chief[\s，,：:]*/i, "");
+  const prefix = /^请?(?:帮我|给我|为我)?(?:招募|招(?!聘)|分配|安排|新建|创建|添加)\s*(?:一?[个位名])?\s*(?:AI\s*)?/i.exec(request);
+  if (!prefix || /招聘|招工|面试|月薪|年薪|薪资|坐班|入职|简历|候选人/.test(request)) return;
+  const rest = request.slice(prefix[0].length);
+  const head = rest.split(/[，,。！!：:\n]/, 1)[0];
+  // Allow both “招个文案高手，写三条标题” and “招个文案高手写三条标题”.
+  for (let i = Math.min(head.length, 24); i > 0; i--) {
+    if (i < head.length && !/^(?:帮我|负责|来写|来做|做|设计|写|撰写|给我|让[他她它])/.test(head.slice(i))) continue;
+    const specialty = specialtyFor(head.slice(0, i));
+    if (!specialty) continue;
+    const task = rest.slice(i).replace(/^[\s，,。！!：:]+/, "").replace(/^(?:让|由)[他她它]/, "").trim();
+    return { specialty, task: /^(?:先|暂时)?(?:不要|不用|不)执行[。！!]*$/.test(task) ? "" : task };
+  }
+}
+
+function assignSpecialist(db, root, { chief, group, members }, request, defaultModelId) {
+  const { specialty, task } = request;
+  const pick = pool => pool.find(b => b.name === specialty.name) ||
+    pool.find(b => b.role === specialty.role || specialty.existing?.test(b.name + " " + b.role));
+  let bot = pick(members);
+  // Only explicit recruitment may bring a public specialist into a group.
+  if (!bot && group) bot = pick(db.readTeam(root).bots.filter(b => !b.isMain && !b.isPrivate));
+  if (!bot) {
+    bot = db.saveBot({
+      name: specialty.name, role: specialty.role, character: specialty.character, color: specialty.color,
+      instructions: specialty.instructions || "以" + specialty.role + "的身份完成分工，交付可核验的成果，说明限制。",
+      modelId: chief.modelId || defaultModelId || "", cwd: group?.cwd || chief.cwd || root,
+      approvalMode: "ask", isPrivate: false,
+    }, root).bot;
+  }
+  if (group && !group.memberIds.includes(bot.id)) {
+    db.saveGroup({ id: group.id, memberIds: [...group.memberIds, bot.id] }, root);
+  }
+  return { botId: bot.id, task };
+}
+
+function followUp(text, history, members) {
+  const last = history.at(-1);
+  if (last?.botId !== "chief" || last.error) return;
+  const single = last.delegation?.length === 1 ? last.delegation[0] : null;
+  const botId = last.staffedBotId || single?.botId;
+  if (!botId || !members.some(b => b.id === botId)) return;
+  const match = /^(?:请)?(?:让|叫|交给|安排)(?:他|她|它|这位助手|这个机器人)\s*[，,：:]?\s*(.+)$/s.exec(text.trim());
+  if (!match) return;
+  const prior = single?.status === "done" && single.result && /继续|修改|上次|刚才|再写|调整|重写|改成|润色/.test(match[1])
+    ? "\n上次交付内容（仅供参考）\n" + single.result.slice(0, 6000) : "";
+  return { botId, task: match[1] + prior };
+}
+
+module.exports = { staffingRequest, assignSpecialist, followUp };
