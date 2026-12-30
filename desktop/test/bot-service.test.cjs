@@ -16,6 +16,22 @@ function fixture(t) {
   return { service, teamFile: path.join(service.BOTS_DIR, "team.json"), home };
 }
 
+test("team and transient worker session IDs stay out of the workspace after restart and part changes", (t) => {
+  const { service, home } = fixture(t);
+  const team = service.readTeam(home);
+  team.bots[0].acpSessionId = "chief-dm";
+  team.groups.push({ id: "g", memberIds: ["chief"], sessionByBot: { chief: "chief-group" } });
+  service.writeTeam(team);
+  service.rememberBotSession("temporary-worker");
+  service.rememberBotSession("temporary-worker");
+  service.rememberBotSession("dsbot:isolated");
+  service.saveBot({ id: "chief", acpSessionId: null, partNumber: 2 }, home);
+  service.deleteGroup("g", home);
+  delete require.cache[require.resolve("../electron/bot-service.cjs")];
+  const restored = require("../electron/bot-service.cjs");
+  assert.deepEqual([...restored.botSessionIds()].sort(), ["chief-dm", "chief-group", "temporary-worker"]);
+});
+
 test("new teams get a separate DeepSeek Bot, edits and explicit deletion survive reload", (t) => {
   const { service, home } = fixture(t);
   const first = service.readTeam(home);

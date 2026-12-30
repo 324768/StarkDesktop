@@ -123,8 +123,10 @@ test("isolated config pins chat and summary to DeepSeek without writing the key 
   assert.equal(_meta.autoMode, undefined);
   assert.deepEqual(mcpServers, []);
   assert.deepEqual(await bot.send(message), { stopReason: "end_turn" });
-  assert.deepEqual(calls().map(([method]) => method), ["session/new", "session/set_config_option", "session/prompt"]);
-  assert.deepEqual(calls()[2][1], { sessionId: "one", prompt: [{ type: "text", text: message.text }] });
+  assert.deepEqual(calls().map(([method]) => method), ["session/new", "session/set_config_option", "session/load", "session/prompt"]);
+  assert.equal(calls()[2][1]._meta.noReplay, true);
+  assert.match(calls()[2][1]._meta.systemPromptOverride, /DeepSeek/);
+  assert.deepEqual(calls()[3][1], { sessionId: "one", prompt: [{ type: "text", text: message.text }] });
   const exposed = toml + JSON.stringify([calls(), session, events]);
   assert.doesNotMatch(exposed, /fixture-|sealedKey/);
   assert.equal(exposed.includes(quick.sealedKey), false);
@@ -196,9 +198,23 @@ test("restore suppresses historical updates, retries a failed load and restores 
   bot.acp.emit("exit");
   await bot.send(message);
   assert.deepEqual(calls().map(([m]) => m), [
-    "session/load", "session/load", "session/set_config_option", "session/prompt",
-    "session/load", "session/set_config_option", "session/prompt",
+    "session/load", "session/load", "session/set_config_option", "session/load", "session/prompt",
+    "session/load", "session/set_config_option", "session/load", "session/prompt",
   ]);
+});
+
+test("cancellation during role restoration prevents a delayed DeepSeek prompt", async (t) => {
+  const { bot, request, calls } = fixture(t);
+  const controller = new AbortController();
+  await bot.start({});
+  request.mock.mockImplementation(async (method, args) => {
+    if (method === "session/set_config_option") return selected(args.value);
+    assert.equal(method, "session/load");
+    controller.abort();
+    return {};
+  });
+  await assert.rejects(bot.send({ ...message, signal: controller.signal }), { name: "AbortError" });
+  assert.deepEqual(calls().map(([m]) => m), ["session/new", "session/set_config_option", "session/load"]);
 });
 
 test("only known bot sessions can cancel and permission responses stay on the bot bridge", async (t) => {

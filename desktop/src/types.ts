@@ -981,6 +981,7 @@ export interface PermissionOption {
 
 export interface PermissionRequest {
   rpcId: number;
+  botSession?: boolean;
   sessionId?: string;
   toolCall?: {
     toolCallId?: string;
@@ -1220,6 +1221,7 @@ export type BotInkId =
 
 export interface BotProfile {
   id: string;
+  autoDelegate?: boolean;
   name: string;
   role: string;
   isMain: boolean;
@@ -1252,6 +1254,7 @@ export interface BotGroupGoal {
 
 export interface BotGroup {
   id: string;
+  autoDelegate?: boolean;
   name: string;
   description: string;
   adminBotId: string;
@@ -1272,6 +1275,30 @@ export interface BotTeamState {
   groups: BotGroup[];
 }
 
+export interface BotDelegation {
+  botId: string;
+  name: string;
+  task: string;
+  status: "pending" | "running" | "done" | "failed" | "cancelled";
+  result?: string;
+  error?: string;
+}
+
+export interface ChiefProgress {
+  scope: "bot" | "group";
+  id: string;
+  message: BotChatMessage;
+}
+
+interface BotSessionOptions {
+  botSession?: boolean;
+  deepSeekBot?: boolean;
+  approvalMode?: ApprovalMode;
+  modelId?: string;
+  reasoningEffort?: string;
+  rules?: string;
+}
+
 export interface BotChatMessage {
   id: string;
   role: "user" | "bot" | "part-divider" | "system";
@@ -1279,6 +1306,8 @@ export interface BotChatMessage {
   botName?: string;
   botColor?: string;
   botCharacter?: string;
+  delegation?: BotDelegation[];
+  progress?: string;
   text: string;
   thought?: string;
   toolCalls?: ToolCallItem[];
@@ -1464,6 +1493,15 @@ declare global {
       }>;
 
       botGetTeam: () => Promise<BotTeamState>;
+      botRunChief: (input: {
+        scope: "bot" | "group";
+        id: string;
+        text: string;
+        defaultModelId: string;
+      }) => Promise<{ message: BotChatMessage; team: BotTeamState }>;
+      botStopChief: (scope: "bot" | "group", id: string) => Promise<{ stopped: boolean }>;
+      botChiefRuns: () => Promise<ChiefProgress[]>;
+      onChiefProgress: (cb: (payload: ChiefProgress) => void) => () => void;
       botSaveBot: (input: Partial<BotProfile>) => Promise<{ team: BotTeamState; bot: BotProfile }>;
       botDeleteBot: (botId: string) => Promise<{ ok: boolean; error?: string; team: BotTeamState }>;
       botSaveGroup: (input: Partial<BotGroup>) => Promise<{ team: BotTeamState; group: BotGroup }>;
@@ -1492,9 +1530,9 @@ declare global {
       deleteSession: (sessionId: string) => Promise<{ ok: boolean; error?: string }>;
       getSessionInfo: (sessionId: string) => Promise<any>;
       getSessionUsage: (sessionId: string) => Promise<any>;
-      newSession: (opts: { cwd: string; approvalMode?: ApprovalMode; rules?: string; deepSeekBot?: boolean }) => Promise<any>;
+      newSession: (opts: { cwd: string } & BotSessionOptions) => Promise<any>;
       loadSession: (opts: { sessionId: string; cwd: string }) => Promise<any>;
-      sendPrompt: (opts: { sessionId: string; text: string; deepSeekBot?: boolean; cwd?: string; rules?: string }) => Promise<any>;
+      sendPrompt: (opts: { sessionId: string; text: string; cwd?: string } & BotSessionOptions) => Promise<any>;
       cancelSession: (sessionId: string) => Promise<{ ok: boolean }>;
       setConfigOption: (opts: { sessionId: string; configId: string; value: any }) => Promise<any>;
       respondPermission: (opts: { rpcId: number; optionId?: string; cancelled?: boolean }) => Promise<{ ok: boolean }>;

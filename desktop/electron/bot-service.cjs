@@ -7,6 +7,36 @@ const BOTS_DIR = path.join(STARK_DIR, "bots");
 const TEAM_FILE = path.join(BOTS_DIR, "team.json");
 const CHATS_DIR = path.join(BOTS_DIR, "chats");
 const MEMORY_DIR = path.join(BOTS_DIR, "memory");
+const SESSION_INDEX = path.join(BOTS_DIR, "session-ids.txt");
+let sessionIds;
+
+// Keep only opaque IDs here. A delegated worker has no permanent entry in
+// team.json, but its ACP session may still be listed after an app restart.
+function botSessionIds() {
+  if (sessionIds) return sessionIds;
+  const ids = new Set(fs.existsSync(SESSION_INDEX)
+    ? fs.readFileSync(SESSION_INDEX, "utf8").split(/\r?\n/).filter(Boolean) : []);
+  const inherited = new Set();
+  if (fs.existsSync(TEAM_FILE)) {
+    try {
+      const team = JSON.parse(fs.readFileSync(TEAM_FILE, "utf8").replace(/^\uFEFF/, ""));
+      for (const bot of team.bots) inherited.add(bot.acpSessionId);
+      for (const group of team.groups) {
+        for (const id of Object.values(group.sessionByBot || {})) inherited.add(id);
+      }
+    } catch { /* readTeam reports malformed team files without resetting them. */ }
+  }
+  for (const id of inherited) rememberBotSession(id, ids);
+  sessionIds = ids;
+  return sessionIds;
+}
+
+function rememberBotSession(id, ids = botSessionIds()) {
+  if (!id || typeof id !== "string" || /[\r\n]/.test(id) || id.startsWith("dsbot:") || ids.has(id)) return;
+  fs.mkdirSync(BOTS_DIR, { recursive: true });
+  fs.appendFileSync(SESSION_INDEX, id + "\n", { mode: 0o600 });
+  ids.add(id);
+}
 
 function uid(prefix = "id") {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -277,6 +307,7 @@ function appendChatMessage(scope, id, msg) {
     thought: msg.thought || undefined,
     toolCalls: Array.isArray(msg.toolCalls) && msg.toolCalls.length ? msg.toolCalls : undefined,
     durationMs: msg.durationMs || undefined,
+    delegation: Array.isArray(msg.delegation) && msg.delegation.length ? msg.delegation : undefined,
     partNumber: msg.partNumber || undefined,
     error: msg.error || undefined,
     timestamp: msg.timestamp || Date.now(),
@@ -406,6 +437,8 @@ function importExternalDsBot(defaultCwd) {
 
 module.exports = {
   BOTS_DIR,
+  botSessionIds,
+  rememberBotSession,
   readTeam,
   writeTeam,
   saveBot,

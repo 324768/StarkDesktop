@@ -63,6 +63,8 @@ const { ProviderHeaderProxy } = require("./provider-header-proxy.cjs");
 const usageQuotaService = require("./usage-quota-service.cjs");
 const powertoolsService = require("./powertools-service.cjs");
 const botService = require("./bot-service.cjs");
+const { BotRuntime } = require("./bot-runtime.cjs");
+const { ChiefService } = require("./chief-service.cjs");
 const { DeepSeekBot, isBotSession } = require("./deepseek-bot.cjs");
 const pluginService = require("./plugin-service.cjs");
 const companionService = require("./companion-service.cjs");
@@ -100,6 +102,7 @@ let registeredSkydiveShortcut = null;
 let lastCompanionActivity = { state: "idle", label: "" };
 let skydiveAutoUpdateTimer = null;
 let bridge = null;
+let botRuntime, chiefService;
 const terminalService = new TerminalService();
 const browserBridge = new BrowserBridge();
 const providerHeaderProxy = new ProviderHeaderProxy();
@@ -137,6 +140,7 @@ function syncProviderHeaderProxyRoutes(store) {
   providerService.syncProvidersToGrokConfig(activeStore);
 }
 const loadedAcpSessions = new Set();
+const pendingSessionConfig = new Map();
 const sessionContextCache = new Map(); // sessionId -> { cwd, modelId?, reasoningEffort? }
 const suppressedReplaySessions = new Set();
 
@@ -310,16 +314,18 @@ async function reapplyStarkSystemPrompt(sessionId, cwd, customRules) {
   const st = readDesktopState();
   const targetCwd = cwd || (await resolveSessionCwd(sessionId));
   const rules = customRules !== undefined ? customRules : st.customInstructions;
+  const approvalMode = sessionContextCache.get(sessionId)?.approvalMode;
   suppressedReplaySessions.add(sessionId);
   try {
-    await bridge
-      .request("session/load", {
-        sessionId,
-        cwd: targetCwd,
-        mcpServers: [],
-        _meta: buildAcpSessionMeta(st, { noReplay: true, rules }),
-      })
-      .catch(() => {});
+    await bridge.request("session/load", {
+      sessionId, cwd: targetCwd, mcpServers: [],
+      _meta: buildAcpSessionMeta(st, { noReplay: true, rules, approvalMode }),
+    });
+  } catch (error) {
+    // A legacy binary may have installed its own prompt. Require a fresh
+    // attach before accepting another message if we failed to restore ours.
+    loadedAcpSessions.delete(sessionId);
+    throw error;
   } finally {
     suppressedReplaySessions.delete(sessionId);
   }
@@ -340,7 +346,7 @@ async function ensureAcpSessionLoaded(sessionId) {
       sessionId,
       cwd,
       mcpServers: [],
-      _meta: buildAcpSessionMeta(st, { rules: cached.rules }),
+      _meta: buildAcpSessionMeta(st, { rules: cached.rules, approvalMode: cached.approvalMode, noReplay: true }),
     });
     loadedAcpSessions.add(sessionId);
   } finally {
@@ -744,6 +750,7 @@ function writeAutomations(items) {
 }
 
 function broadcast(channel, payload) {
+  if (channel === "acp:notification" && botRuntime?.receive(payload)) return;
   for (const win of windows) {
     if (!win.isDestroyed()) {
       win.webContents.send(channel, payload);
@@ -2753,6 +2760,9 @@ function registerIpc() {
 
   // --- S.T.A.R.K. Bot (DS-Bot Team, Groups, Continuous Ledgers & 3-Scope Markdown Memory) ---
   ipcMain.handle("bot:get-team", () => botService.readTeam(REPO_ROOT));
+  ipcMain.handle("bot:run-chief", (_, input) => chiefService.run(input));
+  ipcMain.handle("bot:stop-chief", (_, scope, id) => chiefService.stop(scope, id));
+  ipcMain.handle("bot:chief-runs", () => chiefService.snapshot());
   ipcMain.handle("bot:save-bot", (_, input) => botService.saveBot(input || {}, REPO_ROOT));
   ipcMain.handle("bot:delete-bot", (_, botId) => botService.deleteBot(botId, REPO_ROOT));
   ipcMain.handle("bot:save-group", (_, input) => botService.saveGroup(input || {}, REPO_ROOT));
@@ -2885,13 +2895,15 @@ function registerIpc() {
   });
 
   ipcMain.handle("acp:list-sessions", async (_, limit = 60) => {
+    const hidden = botService.botSessionIds();
+    const visible = rows => rows.filter(row => !hidden.has(row.sessionId)).slice(0, limit);
     try {
-      const res = await bridge.request("_x.ai/session/list", { limit });
-      return res?.result?.sessions || res?.sessions || [];
+      const res = await bridge.request("_x.ai/session/list", { limit: limit + Math.min(400, hidden.size) });
+      return visible(res?.result?.sessions || res?.sessions || []);
     } catch {
       try {
         const res = await bridge.request("session/list", {});
-        return res?.sessions || [];
+        return visible(res?.sessions || []);
       } catch {
         return [];
       }
@@ -2918,7 +2930,7 @@ function registerIpc() {
   });
 
   ipcMain.handle("acp:new-session", async (_, opts = {}) => {
-    if (opts.deepSeekBot) return deepSeekBot.start(opts);
+    if (opts.botSession || opts.deepSeekBot) return botRuntime.start(opts);
     const st = readDesktopState();
     const meta = buildAcpSessionMeta(st, {
       approvalMode: opts.approvalMode,
@@ -2942,6 +2954,7 @@ function registerIpc() {
         cwd: sessionCwd,
         modelId: scoped?.models?.currentModelId,
         rules: opts.rules,
+        approvalMode: opts.approvalMode,
       });
     }
     // Ensure backend session actually switches off Grok 4.7 to the active provider's default model
@@ -2963,13 +2976,15 @@ function registerIpc() {
   });
 
   ipcMain.handle("acp:load-session", async (_, opts = {}) => {
+    await pendingSessionConfig.get(opts.sessionId);
     const st = readDesktopState();
+    const cached = sessionContextCache.get(opts.sessionId) || {};
     const sessionCwd = opts.cwd || REPO_ROOT;
     const res = await bridge.request("session/load", {
       sessionId: opts.sessionId,
       cwd: sessionCwd,
       mcpServers: [],
-      _meta: buildAcpSessionMeta(st),
+      _meta: buildAcpSessionMeta(st, { rules: cached.rules, approvalMode: cached.approvalMode }),
     });
     const scoped = scopeSessionResponseToActiveProvider(res);
     if (opts.sessionId) {
@@ -2993,7 +3008,7 @@ function registerIpc() {
           value: scoped.models.currentModelId,
         })
         .catch(() => {});
-      await reapplyStarkSystemPrompt(opts.sessionId, sessionCwd, st.customInstructions);
+      await reapplyStarkSystemPrompt(opts.sessionId, sessionCwd, cached.rules);
     }
     if (scoped && typeof scoped === "object" && opts.sessionId) {
       scoped._desktopMessageTimestamps = readSessionMessageTimestamps(opts.sessionId, sessionCwd);
@@ -3002,8 +3017,9 @@ function registerIpc() {
   });
 
   ipcMain.handle("acp:send-prompt", async (_, opts = {}) => {
-    if (opts.deepSeekBot || isBotSession(opts.sessionId)) return deepSeekBot.send(opts);
+    if (opts.botSession || opts.deepSeekBot || isBotSession(opts.sessionId)) return botRuntime.send(opts);
     const sid = opts.sessionId;
+    await pendingSessionConfig.get(sid);
     await ensureAcpSessionLoaded(sid);
     try {
       return await bridge.request(
@@ -3040,7 +3056,7 @@ function registerIpc() {
     return { ok: true };
   });
 
-  ipcMain.handle("acp:set-config-option", async (_, opts = {}) => {
+  async function applySessionOption(opts) {
     const sid = opts.sessionId;
     const normalizedVal = normalizeConfigOptionValue(opts.value);
     if (sid) {
@@ -3073,6 +3089,20 @@ function registerIpc() {
         return await applyConfig();
       }
       throw err;
+    }
+  }
+
+  ipcMain.handle("acp:set-config-option", async (_, opts = {}) => {
+    // Renderer changes (model, effort, prompt) may arrive in the same frame.
+    // Never send a prompt between a model switch and the no-replay attach.
+    const id = opts.sessionId;
+    const previous = pendingSessionConfig.get(id) || Promise.resolve();
+    const task = previous.then(() => applySessionOption(opts));
+    pendingSessionConfig.set(id, task);
+    try {
+      return await task;
+    } finally {
+      if (pendingSessionConfig.get(id) === task) pendingSessionConfig.delete(id);
     }
   });
 
@@ -4552,6 +4582,14 @@ app.whenReady().then(async () => {
   browserBridge.on("logs-updated", (payload) => broadcast("browser:logs-updated", payload));
 
   bridge = new AcpBridge(REPO_ROOT);
+  botRuntime = new BotRuntime({
+    bridge, deepSeekBot, proxy: providerHeaderProxy, readStore: providerService.readProvidersStore, root: REPO_ROOT,
+  });
+  chiefService = new ChiefService({
+    root: REPO_ROOT, broadcast,
+    plan: opts => botRuntime.plan(opts),
+    turn: opts => botRuntime.turn(opts),
+  });
 
   bridge.on("notification", (payload) => {
     if (
@@ -4565,16 +4603,23 @@ app.whenReady().then(async () => {
   });
   bridge.on("permission-request", (payload) => {
     const st = readDesktopState();
-    if (st.approvalMode === "full" && payload && typeof payload.rpcId === "number") {
+    const bot = botRuntime.sessions.get(payload.sessionId);
+    if (bot?.planning) {
+      bridge.respondPermission(payload.rpcId, null, true);
+      return;
+    }
+    const mode = bot?.approvalMode || sessionContextCache.get(payload.sessionId)?.approvalMode || st.approvalMode;
+    if (mode === "full" && payload && typeof payload.rpcId === "number") {
       const opts = Array.isArray(payload.options) ? payload.options : [];
       const allowOpt =
         opts.find((o) => String(o?.kind || "").includes("allow_always")) ||
-        opts.find((o) => String(o?.kind || "").includes("allow")) ||
-        opts[0];
-      bridge.respondPermission(payload.rpcId, allowOpt?.optionId || "allow_once", false);
-      return;
+        opts.find((o) => String(o?.kind || "").includes("allow"));
+      if (allowOpt?.optionId) {
+        bridge.respondPermission(payload.rpcId, allowOpt.optionId, false);
+        return;
+      }
     }
-    broadcast("acp:permission-request", payload);
+    broadcast("acp:permission-request", bot ? { ...payload, botSession: true } : payload);
   });
   bridge.on("agent-request", (payload) => broadcast("acp:agent-request", payload));
   bridge.on("ready", () => {

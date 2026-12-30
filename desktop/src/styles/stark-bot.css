@@ -222,6 +222,116 @@
   color: var(--text-muted);
 }
 
+.sbot-task-progress,
+.sbot-task-heading,
+.sbot-auto-delegate,
+.sbot-auto-delegate button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sbot-task-progress,
+.sbot-delegation {
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.sbot-delegation summary {
+  cursor: pointer;
+  padding: 3px 0;
+  width: fit-content;
+}
+
+.sbot-delegation ol {
+  border-left: 2px solid var(--border-subtle);
+  padding-left: 14px;
+  list-style: none;
+  margin: 6px 0;
+}
+
+.sbot-delegation li + li {
+  margin-top: 12px;
+}
+
+.sbot-task-heading {
+  color: var(--text-primary);
+  flex-wrap: wrap;
+}
+
+.sbot-task-heading span {
+  font-size: 12px;
+}
+
+.sbot-task-error,
+.sbot-task-failed {
+  color: var(--danger-fg);
+}
+
+.sbot-task-running,
+.sbot-delegation summary:hover,
+.sbot-task-progress svg {
+  color: var(--accent-blue);
+}
+
+.sbot-task-result {
+  white-space: pre-wrap;
+  padding: 5px 0;
+  user-select: text;
+}
+
+.sbot-auto-delegate {
+  max-width: 740px;
+  margin: 0 auto 7px;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.sbot-auto-delegate button {
+  background: transparent;
+  color: var(--text-primary);
+  font-weight: 550;
+  font-size: inherit;
+  cursor: pointer;
+  border: none;
+  padding: 4px 0;
+  gap: 6px;
+}
+
+.sbot-auto-delegate button:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.sbot-auto-delegate button span {
+  width: 26px;
+  border-radius: 8px;
+  background: var(--text-muted);
+  padding: 2px;
+  box-sizing: border-box;
+}
+
+.sbot-auto-delegate button[aria-checked="true"] span {
+  background: var(--accent-blue);
+}
+
+.sbot-auto-delegate button span::before {
+  content: "";
+  display: block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.sbot-auto-delegate button[aria-checked="true"] span::before {
+  transform: translateX(10px);
+}
+
 /* Composer inside S.T.A.R.K. Bot */
 .sbot-composer-wrap {
   padding: 8px 24px 16px;

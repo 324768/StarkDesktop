@@ -89,6 +89,14 @@ contextBridge.exposeInMainWorld("stark", {
 
   // S.T.A.R.K. Bot (DS-Bot integration)
   botGetTeam: () => ipcRenderer.invoke("bot:get-team"),
+  botRunChief: (input) => ipcRenderer.invoke("bot:run-chief", input),
+  botStopChief: (scope, id) => ipcRenderer.invoke("bot:stop-chief", scope, id),
+  botChiefRuns: () => ipcRenderer.invoke("bot:chief-runs"),
+  onChiefProgress: (cb) => {
+    const handler = (_, payload) => cb(payload);
+    ipcRenderer.on("bot:chief-progress", handler);
+    return () => ipcRenderer.removeListener("bot:chief-progress", handler);
+  },
   botSaveBot: (input) => ipcRenderer.invoke("bot:save-bot", input),
   botDeleteBot: (botId) => ipcRenderer.invoke("bot:delete-bot", botId),
   botSaveGroup: (input) => ipcRenderer.invoke("bot:save-group", input),

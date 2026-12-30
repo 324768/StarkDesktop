@@ -67,7 +67,7 @@ class DeepSeekBot {
     this.acp.on("permission-request", (request) => {
       const rpcId = this.nextPermission--;
       this.pending.set(rpcId, request.rpcId);
-      broadcast("acp:permission-request", { ...request, sessionId: prefix + request.sessionId, rpcId });
+      broadcast("acp:permission-request", { ...request, sessionId: prefix + request.sessionId, rpcId, botSession: true });
     });
     this.acp.on("agent-request", ({ rpcId }) => this.acp.respondAgentRequest(rpcId, null, "Unsupported request"));
   }
@@ -115,6 +115,7 @@ class DeepSeekBot {
 
   async start(opts) {
     const modelId = await this.prepare();
+    opts.signal?.throwIfAborted();
     const meta = { modelId, systemPromptOverride: botPrompt(opts.rules) };
     if (opts.approvalMode === "full") meta.yoloMode = true;
     if (opts.approvalMode === "auto") meta.autoMode = true;
@@ -128,24 +129,35 @@ class DeepSeekBot {
     if (!isBotSession(opts.sessionId)) throw new Error("请给 DeepSeek Bot 换段后重试。");
     const sid = opts.sessionId.slice(prefix.length);
     const modelId = await this.prepare();
-    if (!this.loaded.has(sid)) {
+    const restore = async () => {
+      opts.signal?.throwIfAborted();
       this.replaying.add(sid);
       try {
-        await this.acp.request("session/load", {
+        const meta = { modelId, systemPromptOverride: botPrompt(opts.rules), noReplay: true };
+        if (opts.approvalMode === "full") meta.yoloMode = true;
+        if (opts.approvalMode === "auto") meta.autoMode = true;
+        const session = await this.acp.request("session/load", {
           cwd: opts.cwd || this.root, sessionId: sid, mcpServers: [],
-          _meta: { modelId, systemPromptOverride: botPrompt(opts.rules) },
+          _meta: meta,
         });
         this.loaded.add(sid);
+        return session?.models?.currentModelId;
       } finally {
         this.replaying.delete(sid);
       }
-    }
+    };
+    if (!this.loaded.has(sid)) await restore();
+    opts.signal?.throwIfAborted();
     const selected = await this.acp.request("session/set_config_option", {
       sessionId: sid, configId: "model", value: modelId,
     });
     if (selected?.configOptions?.find(o => o.id === "model")?.currentValue !== modelId) {
       throw new Error("未能选中 DeepSeek 模型，本条消息未发送。请检查模型提供商配置。");
     }
+    // Older prebuilt backends may replace the identity on model selection.
+    const restoredModel = await restore();
+    if (restoredModel && restoredModel !== modelId) throw new Error("恢复后 DeepSeek 模型已变更，本条消息未发送。");
+    opts.signal?.throwIfAborted();
     return this.acp.request("session/prompt", {
       sessionId: sid, prompt: [{ type: "text", text: opts.text }],
     }, 30 * 60 * 1000);

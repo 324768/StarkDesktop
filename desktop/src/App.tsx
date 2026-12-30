@@ -790,7 +790,7 @@ export const App: React.FC = () => {
       const update = params.update;
       if (!sessionId || !update) return;
       // Ignore notifications belonging to isolated Side Chat sessions
-      if (sessionId.startsWith("dsbot:") || sideChatSessionIdsRef.current.has(sessionId)) return;
+      if (params.botSession || sessionId.startsWith("dsbot:") || sideChatSessionIdsRef.current.has(sessionId)) return;
 
       const kind = update.sessionUpdate;
       if (kind === "config_option_update" && Array.isArray(update.configOptions)) {
@@ -1056,21 +1056,8 @@ export const App: React.FC = () => {
     });
 
     const unsubPerm = window.stark.onPermissionRequest((req) => {
-      if (desktopStateRef.current.approvalMode === "full") {
-        const opts = Array.isArray(req?.options) ? req.options : [];
-        const allowOpt =
-          opts.find((o) => String(o?.kind || "").includes("allow_always")) ||
-          opts.find((o) => String(o?.kind || "").includes("allow")) ||
-          opts[0];
-        window.stark
-          .respondPermission({
-            rpcId: req.rpcId,
-            optionId: allowOpt?.optionId || "allow_once",
-            cancelled: false,
-          })
-          .catch(() => {});
-        return;
-      }
+      // Main has applied the originating session's mode. A bot may require
+      // approval even when the workspace is in full-access mode.
       setPendingPermission(req);
       const reqSid = req?.sessionId || activeSessionRef.current || undefined;
       const isFriday = Boolean(reqSid && fridaySessionIdsRef.current.has(reqSid));
@@ -1564,7 +1551,6 @@ export const App: React.FC = () => {
 
         const created = await window.stark.newSession({
           cwd: sessionCwd,
-          approvalMode: desktopState.approvalMode,
           rules: memoryChunks.length > 0 ? memoryChunks.join("\n\n") : undefined,
         });
         if (!created?.sessionId) throw new Error("引擎未返回会话 ID");
@@ -1613,16 +1599,14 @@ export const App: React.FC = () => {
         setSessionStart("idle");
 
         if (selectedModel) {
-          window.stark
-            .setConfigOption({
-              sessionId: sessionId!,
-              configId: "model",
-              value: { value: selectedModel },
-            })
-            .catch(() => {});
+          await window.stark.setConfigOption({
+            sessionId: sessionId!,
+            configId: "model",
+            value: { value: selectedModel },
+          });
         }
         if (reasoningEffort) {
-          window.stark
+          await window.stark
             .setConfigOption({
               sessionId: sessionId!,
               configId: "reasoning_effort",
@@ -2563,13 +2547,17 @@ export const App: React.FC = () => {
           const found = models.find((m) => m.modelId === modelId);
           if (found?.contextWindow) setContextTotalTokens(found.contextWindow);
           if (activeSessionId) {
-            await window.stark
-              .setConfigOption({
+            try {
+              await window.stark.setConfigOption({
                 sessionId: activeSessionId,
                 configId: "model",
                 value: { value: modelId },
-              })
-              .catch(() => {});
+              });
+            } catch {
+              setSelectedModel(selectedModel);
+              showToast("未能切换模型或恢复会话，请重试。");
+              return;
+            }
           }
           setSettingsOpen(false);
           setActiveNav("chat");
@@ -3500,13 +3488,17 @@ export const App: React.FC = () => {
                     const nextObj = models.find((m) => m.modelId === mId);
                     if (nextObj?.contextWindow) setContextTotalTokens(nextObj.contextWindow);
                     if (activeSessionId) {
-                      await window.stark
-                        .setConfigOption({
+                      try {
+                        await window.stark.setConfigOption({
                           sessionId: activeSessionId,
                           configId: "model",
                           value: { value: mId },
-                        })
-                        .catch(() => {});
+                        });
+                      } catch {
+                        setSelectedModel(selectedModel);
+                        showToast("未能切换模型或恢复会话，请重试。");
+                        return;
+                      }
                       if (prevModel !== nextModel && activeMessages.length > 0) {
                         appendSessionEvent(activeSessionId, `模型已从 ${prevModel} 切换为 ${nextModel}`, "model");
                       }
@@ -3550,7 +3542,7 @@ export const App: React.FC = () => {
                   approvalMode={desktopState.approvalMode}
                   onSelectApprovalMode={(m: ApprovalMode) => {
                     updateState({ approvalMode: m });
-                    if (m === "full" && pendingPermission) {
+                    if (m === "full" && pendingPermission && !pendingPermission.botSession) {
                       const opts = Array.isArray(pendingPermission.options) ? pendingPermission.options : [];
                       const allowOpt =
                         opts.find((o) => String(o?.kind || "").includes("allow_always")) ||

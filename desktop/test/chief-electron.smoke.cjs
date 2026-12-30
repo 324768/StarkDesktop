@@ -1,0 +1,298 @@
+// Windows opt-in integration test. Run after npm run build. Set STARK_BACKEND_BIN
+// and, if Playwright isn't installed locally, STARK_PLAYWRIGHT_CORE. No real keys.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const { setTimeout: sleep } = require("node:timers/promises");
+const { _electron } = require(process.env.STARK_PLAYWRIGHT_CORE || "playwright-core");
+
+const root = path.resolve(__dirname, "..");
+const models = ["smoke-chief", "smoke-analyst", "smoke-writer", "smoke-switch", "smoke-race", "smoke-title"];
+const defaultRule = "DESKTOP_DEFAULT_SMOKE_3951";
+const userRule = "CLIENT_RULE_SMOKE_7195";
+const sentinel = "PRIVATE_DATA_MUST_NOT_LEAVE_0827";
+const group = "Planning board";
+const plan = {
+  assignments: [{ botId: "analyst", task: "A" }, { botId: "writer", task: "B" }],
+};
+
+function prepare(home, baseUrl) {
+  const workspace = path.join(home, "workspace");
+  const profile = path.join(home, ".stark");
+  const bots = path.join(profile, "bots");
+  const chats = path.join(bots, "chats");
+  const privateMemory = path.join(bots, "memory", "bots", "deepseek-bot");
+  const grok = path.join(home, ".grok");
+  for (const dir of [workspace, chats, privateMemory, grok]) fs.mkdirSync(dir, { recursive: true });
+  const save = (file, data) => fs.writeFileSync(file, JSON.stringify(data) + "\n");
+  save(path.join(profile, "providers.json"), {
+    activeProviderId: "smoke",
+    providers: [{
+      id: "smoke", name: "Local smoke", kind: "custom", apiBackend: "chat_completions",
+      baseUrl, models, apiKey: "local-fixture", authMode: "api_key",
+    }],
+  });
+  fs.writeFileSync(path.join(grok, "config.toml"), '[models]\ndefault = "smoke-chief"\nsession_summary = "smoke-title"\n');
+  save(path.join(profile, "desktop-state.json"), {
+    projects: [workspace], appLanguage: "zh-CN", customInstructions: defaultRule, approvalMode: "ask",
+  });
+  const roster = [
+    ["chief", "Chief"], ["analyst", "Analyst"], ["writer", "Writer"], ["deepseek-bot", sentinel],
+  ].map(([id, name]) => ({
+    id, name, role: name, instructions: "Role " + name, isMain: id === "chief", isPrivate: id === "deepseek-bot",
+    color: "deepseek", character: "star", cwd: workspace, acpSessionId: null,
+    modelId: "smoke-" + id, approvalMode: "ask", partNumber: 1,
+  }));
+  save(path.join(bots, "team.json"), {
+    version: 2, bots: roster,
+    groups: [{
+      id: "board", name: group, memberIds: ["chief", "analyst", "writer"], adminBotId: "chief",
+      cwd: workspace, sessionByBot: {}, todos: [], partNumber: 1,
+    }],
+  });
+  fs.writeFileSync(path.join(privateMemory, "MEMORY.md"), sentinel);
+  for (const id of ["analyst", "writer", "deepseek-bot"]) {
+    save(path.join(chats, "bot-" + id + ".jsonl"), { role: "user", id: "prior", text: sentinel });
+  }
+  return workspace;
+}
+
+function text(message) {
+  const content = message?.content;
+  return Array.isArray(content) ? content.map(part => part.text || "").join("\n") : String(content || "");
+}
+
+function completion(res, model, answer, stream) {
+  const base = { id: "chatcmpl-fixture", created: Math.floor(Date.now() / 1000), model };
+  const message = { role: "assistant", content: answer };
+  if (!stream) {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({
+      ...base, object: "chat.completion", choices: [{ index: 0, message, finish_reason: "stop" }],
+    }));
+    return;
+  }
+  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+  for (const [delta, finish_reason] of [
+    [{ role: "assistant", content: answer.slice(0, 3) }, null],
+    [{ content: answer.slice(3) }, null],
+    [{}, "stop"],
+  ]) {
+    const event = { ...base, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] };
+    res.write("data: " + JSON.stringify(event) + "\n\n");
+  }
+  res.end("data: [DONE]\n\n");
+}
+
+function localModel() {
+  const requests = [];
+  const failures = [];
+  const fixture = { requests, failures, hold: false };
+  fixture.server = http.createServer(async (req, res) => {
+    try {
+      if (req.url === "/v1/models") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ data: models.map(id => ({ id })) }));
+      }
+      assert.equal(req.url, "/v1/chat/completions");
+      const chunks = [];
+      for await (const bytes of req) chunks.push(bytes);
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const raw = JSON.stringify(body);
+      if (raw.includes(sentinel)) failures.push("Private member, memory or other chat reached a request");
+      const { model, messages, stream } = body;
+      assert.ok(models.includes(model), "unrecognized model");
+      if (model === "smoke-title") return completion(res, model, "Smoke", stream);
+      const system = messages.filter(m => m.role === "system" || m.role === "developer").map(text).join("\n");
+      // ACP may append MCP status reminders to the user query and request separate
+      // dashboard and session titles using the same model after every turn.
+      const last = text(messages.findLast(m => m.role === "user"));
+      if (system.startsWith("Write an ultra-short dashboard line") ||
+          last.startsWith("<system-reminder>Generate a session title")) {
+        return completion(res, model, "Smoke", stream);
+      }
+      const latest = text(messages.findLast(m => m.role === "user" && !text(m).startsWith("<system-reminder>")));
+      const phase = latest.match(/\[CHIEF_(PLAN|SUMMARY|ASSIGNMENT)\]/)?.[1] ||
+        system.match(/\[CHIEF_(PLAN|SUMMARY|ASSIGNMENT)\]/)?.[1] || "CHAT";
+      const entry = { model, phase, latest, system };
+      requests.push(entry);
+      console.log("request", phase, model, stream ? "streaming" : "non-streaming");
+      let answer = "OK";
+      if (phase === "PLAN") answer = JSON.stringify(plan);
+      if (phase === "ASSIGNMENT") {
+        if (fixture.hold) {
+          res.once("close", () => { entry.closed = true; });
+          return;
+        }
+        answer = model === "smoke-analyst" ? "ANALYSIS_DONE" : "WRITING_DONE";
+      }
+      if (phase === "SUMMARY") answer = "CHIEF_FINAL_RESULT";
+      completion(res, model, answer, stream);
+    } catch (err) {
+      failures.push(err.message);
+      if (!res.headersSent) res.writeHead(400);
+      res.end();
+    }
+  });
+  return fixture;
+}
+
+async function until(check, label, timeout = 35000) {
+  const end = Date.now() + timeout;
+  do {
+    if (await check()) return;
+    await sleep(100);
+  } while (Date.now() < end);
+  throw new Error("Timed out waiting for " + label);
+}
+
+async function checkIdentity(page, fixture, cwd) {
+  const id = await page.evaluate(async ({ cwd, rules }) => {
+    const { sessionId } = await window.stark.newSession({ cwd, rules, approvalMode: "ask" });
+    await window.stark.setConfigOption({ sessionId, configId: "model", value: { value: "smoke-switch" } });
+    return sessionId;
+  }, { cwd, rules: userRule });
+  for (const stage of ["SWITCH", "RESTART", "LOAD", "RACE"]) {
+    if (stage === "RESTART") await page.evaluate(() => window.stark.backendRestart());
+    if (stage === "LOAD") await page.evaluate(opts => window.stark.loadSession(opts), { sessionId: id, cwd });
+    const marker = "VERIFY_" + stage;
+    const first = fixture.requests.length;
+    const expectedModel = stage === "RACE" ? "smoke-race" : "smoke-switch";
+    if (stage === "RACE") {
+      // Dispatch both renderer IPC calls in one turn, without awaiting the switch.
+      await page.evaluate(async ({ sessionId, text, model }) => {
+        await Promise.all([
+          window.stark.setConfigOption({ sessionId, configId: "model", value: { value: model } }),
+          window.stark.sendPrompt({ sessionId, text }),
+        ]);
+      }, { sessionId: id, text: marker, model: expectedModel });
+    } else {
+      await page.evaluate(opts => window.stark.sendPrompt(opts), { sessionId: id, text: marker });
+    }
+    const matches = fixture.requests.slice(first).filter(entry => entry.latest.includes(marker));
+    assert.equal(matches.length, 1, "expected exactly one inference request for " + stage);
+    const [request] = matches;
+    const observed = ["S.T.A.R.K.", "<progress_updates>", "<built_in_browser>", userRule]
+      .map(tag => [tag, request.system.includes(tag)]);
+    console.log(stage, request.model, Object.fromEntries(observed));
+    for (const [tag, present] of observed) {
+      if (!present) fixture.failures.push(stage + " missing " + tag);
+    }
+    assert.equal(request.model, expectedModel, stage + " used the wrong model");
+    assert.ok(!request.system.includes(defaultRule), stage + " lost the per-session rules override");
+  }
+  return id;
+}
+
+async function checkTeam(page, fixture) {
+  if ((await page.locator(".brand-switcher").innerText()).trim() !== "F.R.I.D.A.Y") {
+    await page.locator(".brand-switcher").click();
+    await page.locator(".mode-switch-option").filter({ hasText: "F.R.I.D.A.Y" }).click();
+  }
+  const select = name => page.locator(".sbot-roster-item").filter({ hasText: name }).click();
+  const send = async instruction => {
+    const textarea = page.locator(".sbot-composer-textarea");
+    await textarea.fill(instruction);
+    await textarea.press("Enter");
+  };
+  const ledger = (scope, id) => page.evaluate(([scope, id]) => window.stark.botGetLedger(scope, id), [scope, id]);
+  for (const [scope, id, name] of [["bot", "chief", "Chief"], ["group", "board", group]]) {
+    await select(name);
+    const first = fixture.requests.length;
+    const task = "请安排团队进行数据分析和撰写报告，最后汇总给我。" + scope;
+    await send(task);
+    await until(async () => {
+      const rows = await ledger(scope, id);
+      assert.ok(!rows.some(m => m.error), "unexpected failure in the " + scope + " ledger");
+      return rows.some(m => m.botId === "chief" && m.text.includes("CHIEF_FINAL_RESULT"));
+    }, scope + " Chief summary");
+    const rows = await ledger(scope, id);
+    assert.equal(rows.filter(m => m.role === "user").length, 1);
+    assert.equal(rows.find(m => m.role === "user").text, task);
+    assert.equal(rows.filter(m => m.botId === "chief" && m.text.includes("CHIEF_FINAL_RESULT")).length, 1);
+    assert.ok(rows.every(m => !m.text.includes('"assignments"') && !m.text.includes(sentinel)));
+    await page.getByText("CHIEF_FINAL_RESULT", { exact: true }).first().waitFor();
+    const run = fixture.requests.slice(first);
+    assert.deepEqual(run.map(r => r.phase), ["PLAN", "ASSIGNMENT", "ASSIGNMENT", "SUMMARY"]);
+    assert.deepEqual(run.slice(1, 3).map(r => r.model).sort(), ["smoke-analyst", "smoke-writer"]);
+    assert.equal(run[0].model, "smoke-chief");
+    assert.equal(run[3].model, "smoke-chief");
+    assert.ok(run[0].latest.includes(task));
+    assert.ok(run[3].latest.includes("ANALYSIS_DONE") && run[3].latest.includes("WRITING_DONE"));
+    console.log(scope, "single user message, two independent model outputs, Chief summary persisted");
+  }
+  const team = await page.evaluate(() => window.stark.botGetTeam());
+  assert.deepEqual(team.groups[0].memberIds, ["chief", "analyst", "writer"]);
+  assert.equal(team.groups[0].adminBotId, "chief");
+  for (const id of ["writer", "analyst", "deepseek-bot"]) {
+    const rows = await ledger("bot", id);
+    assert.equal(rows.length, 1, "unrelated DM changed");
+    assert.equal(rows[0].text, sentinel);
+  }
+  await select("Chief");
+  const before = fixture.requests.length;
+  fixture.hold = true;
+  await send("请安排团队再次进行数据分析和写作，最后汇总。");
+  const held = () => fixture.requests.slice(before).filter(r => r.phase === "ASSIGNMENT");
+  await until(() => held().length > 0, "held assignment");
+  const stop = page.locator(".sbot-composer-bar .send-circle-btn.stop");
+  await stop.click();
+  await stop.waitFor({ state: "hidden" });
+  await until(() => held().every(r => r.closed), "aborted model stream", 10000);
+  assert.ok(!fixture.requests.slice(before).some(r => r.phase === "SUMMARY"));
+  console.log("stop cancelled outstanding inference and prevented a new summary");
+}
+
+async function main() {
+  assert.equal(process.platform, "win32", "Windows only");
+  assert.ok(process.env.STARK_BACKEND_BIN, "Set STARK_BACKEND_BIN to a local Windows ACP backend");
+  assert.ok(fs.existsSync(path.join(root, "dist", "index.html")), "Run npm run build first");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "stark-chief-smoke-"));
+  const fixture = localModel();
+  let app;
+  try {
+    await new Promise(resolve => fixture.server.listen(0, "127.0.0.1", resolve));
+    const cwd = prepare(home, "http://127.0.0.1:" + fixture.server.address().port + "/v1");
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+      !/^(?:GROK|XAI|ANTHROPIC|GEMINI|OPENAI|DEEPSEEK|ELECTRON|STARK_DEV_HOME|HOME|USERPROFILE|(?:https?|all|no)_proxy)/i.test(name)
+    ));
+    // Block non-loopback connections by the agent and the test instance.
+    const offline = "http://127.0.0.1:1";
+    app = await _electron.launch({
+      executablePath: require("electron"), args: [root, "--proxy-server=" + offline], cwd: root, timeout: 35000,
+      env: { ...env, STARK_DEV_HOME: home, USERPROFILE: home, HOME: home, GROK_HOME: path.join(home, ".grok"),
+        HTTP_PROXY: offline, HTTPS_PROXY: offline, ALL_PROXY: offline, NO_PROXY: "127.0.0.1,localhost,::1" },
+    });
+    const page = await app.firstWindow();
+    page.setDefaultTimeout(16000);
+    page.on("pageerror", error => fixture.failures.push(error.message.slice(0, 150)));
+    await page.locator(".brand-switcher").waitFor();
+    const profile = await page.evaluate(() => window.stark.getAppInfo());
+    assert.equal(profile.starkDir, path.join(home, ".stark"));
+    assert.equal((await page.evaluate(() => window.stark.backendStatus())).running, true);
+    const workspaceId = process.argv.includes("--team") ? null : await checkIdentity(page, fixture, cwd);
+    if (!process.argv.includes("--identity")) {
+      await checkTeam(page, fixture);
+      await page.evaluate(() => window.stark.backendRestart());
+      const listed = await page.evaluate(() => window.stark.listSessions(60));
+      assert.deepEqual(listed.map(s => s.sessionId), workspaceId ? [workspaceId] : []);
+      console.log("bot sessions absent from workspace history after backend restart");
+    }
+    assert.deepEqual(fixture.failures, []);
+    console.log("PASS");
+  } finally {
+    await app?.close().catch(() => {});
+    fixture.server.closeAllConnections();
+    fixture.server.close();
+    if (path.dirname(home) === os.tmpdir() && path.basename(home).startsWith("stark-chief-smoke-")) {
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
+}
+
+main().catch(err => {
+  console.error(err.message.slice(0, 800), err.stack?.split("\n").filter(l => l.includes("chief-electron")).slice(-3));
+  process.exitCode = 1;
+});
