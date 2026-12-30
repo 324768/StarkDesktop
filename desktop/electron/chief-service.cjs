@@ -130,7 +130,15 @@ class ChiefService {
           task: text, recent, goal: group?.goal, instructions: chief.instructions,
           members: members.map(({ id, name, role }) => ({ id, name, role })),
         });
-        const raw = await this.plan({ ...options(chief), system: PLAN_RULES, input, signal });
+        let raw;
+        try {
+          raw = await this.plan({
+            ...options(chief), system: PLAN_RULES, input, signal,
+            onRetry: status => update("分工请求失败 (HTTP " + status + ")，Chief 正在用原模型重试"),
+          });
+        } catch (err) {
+          throw new Error("尚未派发任何任务。" + errorText(err));
+        }
         signal.throwIfAborted();
         try {
           message.delegation = assignments(raw, members);

@@ -1,4 +1,5 @@
 const { createTextClient } = require("./model-text.cjs");
+const { setTimeout: delay } = require("node:timers/promises");
 const { makeCatalogKey } = require("./provider-service.cjs");
 const { isBotSession } = require("./deepseek-bot.cjs");
 const { rememberBotSession } = require("./bot-service.cjs");
@@ -51,7 +52,24 @@ class BotRuntime {
         ? active.models?.find(m => makeCatalogKey(active.id, m) === opts.modelId) : active.models?.[0];
       if (!model) throw new Error("Chief 的模型不属于当前服务商，请在成员设置中重新选择。");
       const client = createTextClient(store, this.proxy, fetch, model);
-      if (client) return client.complete(opts.system, opts.input, opts.signal);
+      if (client) {
+        try {
+          return await client.complete(opts.system, opts.input, opts.signal);
+        } catch (err) {
+          // Only this tool-free request is safe to replay. Some GPT gateways
+          // fail to buffer the answer but serve the same request as a stream.
+          if (![502, 503, 504].includes(err.status)) throw err;
+          opts.signal.throwIfAborted();
+          opts.onRetry?.(err.status);
+          await delay(500, undefined, { signal: opts.signal });
+          const current = this.readStore(true);
+          if (current.activeProviderId !== active.id ||
+              !current.providers.find(p => p.id === active.id)?.models?.includes(model)) {
+            throw new Error("模型服务配置已变更，请重新提交任务。");
+          }
+          return client.complete(opts.system, opts.input, opts.signal, { stream: true });
+        }
+      }
     }
     // Built-in providers expose inference only through the installed agent.
     return this.turn({

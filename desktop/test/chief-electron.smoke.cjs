@@ -243,6 +243,38 @@ async function checkTeam(page, fixture) {
   await until(() => held().every(r => r.closed), "aborted model stream", 10000);
   assert.ok(!fixture.requests.slice(before).some(r => r.phase === "SUMMARY"));
   console.log("stop cancelled outstanding inference and prevented a new summary");
+
+  // Restore the last failed request in a temporary profile, then confirm a
+  // local draft. No gateway or additional member may be used before approval.
+  await select(group);
+  const recruit = "帮我招募一个写文案高手";
+  await page.evaluate(async text => {
+    await window.stark.botAppendMessage("bot", "chief", { role: "user", text });
+    await window.stark.botAppendMessage("bot", "chief", {
+      role: "bot", botId: "chief", error: "Chief 未完成任务。模型请求失败 (HTTP 502)，请检查模型配置和额度。",
+    });
+  }, recruit);
+  await select("Chief");
+  const start = fixture.requests.length;
+  const roster = () => page.evaluate(async () => (await window.stark.botGetTeam()).bots);
+  const count = (await roster()).length;
+  const draft = page.getByRole("button", { name: "打开成员草稿", exact: true });
+  const modal = page.locator(".modal-backdrop .provider-modal-card");
+  await draft.click({ timeout: 4500 });
+  assert.equal(await modal.locator("input").first().inputValue(), "文案高手");
+  await modal.getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal((await roster()).length, count);
+  await send(recruit);
+  await modal.waitFor({ state: "visible", timeout: 4500 });
+  assert.equal((await roster()).length, count);
+  await modal.getByRole("button", { name: "创建 F.R.I.D.A.Y", exact: true }).click();
+  await modal.waitFor({ state: "hidden" });
+  const updated = await roster();
+  assert.equal(updated.length, count + 1);
+  assert.equal(updated.filter(b => b.name === "文案高手" && !b.isPrivate).length, 1);
+  assert.equal(fixture.requests.length, start, "local recruitment used the model");
+  await draft.waitFor({ state: "hidden" });
+  console.log("past 502 and a new recruitment request open a local draft, only confirmed creation saves a member");
 }
 
 async function main() {

@@ -64,7 +64,7 @@ function sanitizeResponseHeaders(incomingHeaders) {
   for (const [rawKey, value] of Object.entries(incomingHeaders || {})) {
     if (value === undefined) continue;
     const key = rawKey.toLowerCase();
-    if (HOP_BY_HOP_HEADERS.has(key)) continue;
+    if (HOP_BY_HOP_HEADERS.has(key) || key === "x-stark-transport-error") continue;
     out[rawKey] = value;
   }
   return out;
@@ -153,7 +153,7 @@ class ProviderHeaderProxy {
     this.server = http.createServer((req, res) => {
       this._handleRequest(req, res).catch((err) => {
         if (!res.headersSent) {
-          res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
+          res.writeHead(502, { "Content-Type": "application/json; charset=utf-8", "X-Stark-Transport-Error": "1" });
         }
         if (!res.writableEnded) {
           res.end(JSON.stringify({ error: { message: `S.T.A.R.K. proxy error: ${err?.message || err}` } }));
@@ -288,7 +288,7 @@ class ProviderHeaderProxy {
 
     upstreamReq.on("error", (err) => {
       if (!res.headersSent) {
-        res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
+        res.writeHead(502, { "Content-Type": "application/json; charset=utf-8", "X-Stark-Transport-Error": "1" });
       }
       if (!res.writableEnded) {
         res.end(
