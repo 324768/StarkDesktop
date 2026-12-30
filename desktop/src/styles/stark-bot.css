@@ -442,9 +442,17 @@
 .sbot-suggestions,
 .sbot-quick-prompts {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 4px 6px;
+  gap: 6px;
+}
+
+.sbot-suggestions {
+  container-type: inline-size;
+}
+
+.sbot-quick-prompts {
+  flex: none;
+  white-space: nowrap;
 }
 
 .sbot-quick-prompts .sbot-chip-btn {
@@ -453,10 +461,25 @@
 }
 
 .sbot-suggestion {
-  flex: 1 1 245px;
+  flex: 1;
   min-width: 0;
   text-align: left;
   white-space: nowrap;
+}
+
+@container (max-width: 410px) {
+  .sbot-suggestions:has(.sbot-quick-prompts) .sbot-suggestion span:first-child {
+    display: none;
+  }
+  .sbot-quick-prompts .sbot-chip-btn {
+    padding-inline: 6px;
+  }
+}
+
+@container (max-width: 245px) {
+  .sbot-quick-prompts button + button {
+    display: none;
+  }
 }
 
 .sbot-suggestion span:nth-child(2),

@@ -179,3 +179,104 @@ test("a linked worktree counts its own files from a nested directory", async t =
   const { patch } = await service.getFileDiff(child, "same.txt", { untracked: true });
   assert.match(patch, /\+linked\n\+only/);
 });
+
+test("tracked previews match root Git patches with one query even for literal pathspecs in nested projects", async t => {
+  const { root, child, git, exec, init, seed, service } = fixture(t);
+  init();
+  git(["config", "diff.relative", "true"]);
+  const names = ["--help.txt", " [中文] 空格.txt", "note[1].txt", "note1.txt", "nested/path.txt"];
+  if (process.platform !== "win32") names.push(":leading", "line\nbreak.txt", "star*.txt");
+  for (const name of names) fs.writeFileSync(path.join(root, name), "initial\n");
+  git(["add", "-A"]);
+  seed();
+  for (const name of names) fs.writeFileSync(path.join(root, name), "changed " + name + "\n");
+  git(["add", "--", "--help.txt"]);
+  for (const name of names) {
+    const staged = name === "--help.txt";
+    const expected = git(["--literal-pathspecs", "diff", staged ? "--cached" : "HEAD", "--", name]);
+    exec.mock.resetCalls();
+    const { patch } = await service.getFileDiff(child, name, { staged });
+    assert.ok(expected);
+    assert.equal(patch.trim(), expected);
+    assert.equal(exec.mock.callCount(), 1);
+  }
+});
+
+test("non-repository, unborn index, renamed and detached previews keep the appropriate source", async t => {
+  const { root, child, parent, git, exec, init, seed, service } = fixture(t);
+  assert.equal((await service.getFileDiff(child, "file.txt")).patch, "");
+  assert.equal((await service.getFileDiff(child, "file.txt", { untracked: true })).patch, "");
+  init();
+  fs.writeFileSync(path.join(root, "file.txt"), "staged\n");
+  git(["add", "--", "file.txt"]);
+  assert.match((await service.getFileDiff(child, "file.txt")).patch, /\+staged/);
+  seed();
+  const renamed = "新名字 [1].txt";
+  git(["mv", "--", "file.txt", renamed]);
+  const { patch } = await service.getFileDiff(child, renamed, { staged: true });
+  assert.match(patch, /\+staged/);
+  const linked = path.join(parent, "linked");
+  git(["worktree", "add", "--quiet", "--detach", linked, "HEAD"]);
+  fs.writeFileSync(path.join(linked, "file.txt"), "linked\n");
+  exec.mock.resetCalls();
+  assert.match((await service.getFileDiff(linked, "file.txt")).patch, /\+linked/);
+  assert.equal(exec.mock.callCount(), 1);
+});
+
+test("single-file index and discard operations never match a neighbouring path", async t => {
+  const { root, child, init, seed, git, service } = fixture(t);
+  init();
+  const special = ["note[1].txt"];
+  if (process.platform !== "win32") special.push("*");
+  const neighbour = "note1.txt";
+  const paths = [...special, neighbour];
+  const write = (name, text) => fs.writeFileSync(path.join(root, name), text);
+  for (const name of paths) write(name, "original\n");
+  git(["add", "-A"]);
+  seed();
+  for (const name of special) {
+    write(name, "chosen\n");
+    write(neighbour, "keep me\n");
+    const staged = await service.stageFiles(child, [name]);
+    assert.deepEqual(staged.files.filter(f => f.staged).map(f => f.path), [name]);
+    await service.stageFiles(child, []);
+    const undone = await service.unstageFiles(child, [name]);
+    assert.deepEqual(undone.files.filter(f => f.staged).map(f => f.path), [neighbour]);
+    await service.unstageFiles(child);
+    const discarded = await service.discardFile(child, name, false);
+    assert.deepEqual(discarded.files.map(f => f.path), [neighbour]);
+    assert.equal(fs.readFileSync(path.join(root, name), "utf8"), "original\n");
+    assert.equal(fs.readFileSync(path.join(root, neighbour), "utf8"), "keep me\n");
+  }
+});
+
+test("a literal star stays a single-file argument even on Windows, including the restore fallback", async t => {
+  const { execFile } = cp;
+  const { root, exec, init, seed, service } = fixture(t);
+  init();
+  seed();
+  // '*' cannot be created on NTFS. Capture all mutations before Git sees them.
+  const mutations = [];
+  exec.mock.mockImplementation((cmd, args, options, done) => {
+    if (!args.some(a => ["add", "reset", "checkout", "restore"].includes(a))) {
+      return execFile(cmd, args, options, done);
+    }
+    mutations.push(args);
+    done(args.includes("checkout") ? new Error("exercise restore") : null, "", "");
+  });
+  await service.stageFiles(root, ["*"]);
+  await service.unstageFiles(root, ["*"]);
+  await service.discardFile(root, "*", false);
+  await service.stageFiles(root, ["a", "b"]);
+  await service.unstageFiles(root, ["a", "b"]);
+  await service.stageFiles(root);
+  await service.unstageFiles(root, []);
+  assert.deepEqual(mutations, [
+    ["--literal-pathspecs", "add", "--", "*"],
+    ["--literal-pathspecs", "reset", "HEAD", "--", "*"],
+    ["--literal-pathspecs", "checkout", "--", "*"],
+    ["--literal-pathspecs", "restore", "--staged", "--worktree", "--", "*"],
+    ["add", "--", "a", "b"], ["reset", "HEAD", "--", "a", "b"],
+    ["add", "-A"], ["reset", "HEAD"],
+  ]);
+});

@@ -21,20 +21,23 @@ export interface BotPromptAction {
   text: string;
 }
 const specialties = [
-  { aliases: ["写文案高手", "文案高手", "写手"], existing: /文案|写手|copywriter|\bwriter\b/i },
+  { aliases: ["写文案高手", "文案高手", "写手"], shortName: "文案", existing: /文案|写手|copywriter|\bwriter\b/i },
   { aliases: ["程序员", "开发工程师"], existing: /程序员|开发工程师|\bcoder\b/i },
   { aliases: ["研究员"], existing: /研究员|研究助手|\bresearcher\b/i },
   { aliases: ["审查员", "代码审查员"], existing: /审查员|代码审查|\breviewer\b/i },
 ];
 
+function missingSpecialties(members: BotProfile[]) {
+  return specialties.filter(({ existing }) =>
+    !members.some(m => !m.isMain && existing.test(m.name + " " + m.role))
+  );
+}
+
 function staffingSuffix(tail: string, members: BotProfile[]) {
   const match = /^招募(一?[个位名]|一)?(.*)$/.exec(tail);
   if (!match) return "";
   const [, quantity, role] = match;
-  const available = specialties.filter(({ existing }) =>
-    !members.some(m => !m.isMain && existing.test(m.name + " " + m.role))
-  );
-  const label = available.flatMap(item => item.aliases).find(name => name.startsWith(role));
+  const label = missingSpecialties(members).flatMap(item => item.aliases).find(name => name.startsWith(role));
   if (!label || label === role) return "";
   const classifier = quantity === "一" ? "个" : quantity || role ? "" : "一个";
   return classifier + label.slice(role.length);
@@ -180,7 +183,21 @@ function completePrompt({ text, messages, bot, group, members }: SuggestionConte
   }
 
   const preferred = lead + action;
-  if (!fragment && (mention || canReviseCopy)) {
+  if (!text && !last && chief && !group) {
+    for (const { aliases, shortName } of missingSpecialties(visible).slice(0, 2)) {
+      alternatives.push({ label: "招募" + (shortName || aliases[0]), text: "帮我招募一个" + aliases[0] });
+    }
+  } else if (!text && worker && last?.staffedBotId && starter) {
+    // Re-check the display name against the current roster before offering a
+    // targeted follow-up. Ambiguous names and aliases must never select @all.
+    const prefix = "@" + worker.name + " ";
+    const parsed = parseBotMentions(prefix, group ? visible : visible.filter(m => !m.isMain));
+    if (!parsed.error && !parsed.all && !parsed.cleanText && parsed.targets.length === 1 && parsed.targets[0].id === worker.id) {
+      for (const option of starter.alternatives) {
+        alternatives.push({ label: option.label, text: prefix + option.text });
+      }
+    }
+  } else if (!fragment && (mention || canReviseCopy)) {
     const previous = messages.at(-2);
     const priorTask = single?.task || (previous?.role === "user" ? previous.text : "");
     const choices = canReviseCopy && !mention

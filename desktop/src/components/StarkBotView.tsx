@@ -75,9 +75,16 @@ function parseNewPartCommand(text: string): { isNewPart: boolean; args: string }
   return { isNewPart: true, args: gap === -1 ? "" : trimmed.slice(gap + 1).trim() };
 }
 
-interface ChatDraft {
+export interface ChatDraft {
   text: string;
   editing?: { id: string; previous: string };
+}
+
+function forgetDraft(drafts: Record<string, ChatDraft>, key: string) {
+  if (!drafts[key]) return drafts;
+  const next = { ...drafts };
+  delete next[key];
+  return next;
 }
 
 interface BotStarterTemplate {
@@ -135,6 +142,7 @@ const BOT_TEMPLATES: BotStarterTemplate[] = [
 ];
 
 interface StarkBotViewProps {
+  draftCache?: React.MutableRefObject<Record<string, ChatDraft>>;
   sidebarCollapsed: boolean;
   onExpandSidebar: () => void;
   team: BotTeamState;
@@ -305,6 +313,7 @@ const BotMessageBubble = React.memo(function BotMessageBubble({ msg, onRetry, on
 });
 
 export const StarkBotView: React.FC<StarkBotViewProps> = ({
+  draftCache,
   sidebarCollapsed,
   onExpandSidebar,
   team,
@@ -323,7 +332,10 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
 }) => {
   const { t } = useI18n();
   const [ledgerByKey, setLedgerByKey] = useState<Record<string, BotChatMessage[]>>({});
-  const [drafts, setDrafts] = useState<Record<string, ChatDraft>>({});
+  const [drafts, setDrafts] = useState<Record<string, ChatDraft>>(() => draftCache?.current ?? {});
+  useLayoutEffect(() => {
+    if (draftCache) draftCache.current = drafts;
+  }, [draftCache, drafts]);
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [chatSearchQuery, setChatSearchQuery] = useState("");
   const [drawerOpen, setDrawerOpen] = useState(() => window.innerWidth > 800);
@@ -378,7 +390,8 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
   const draft = drafts[chatKey];
   const composerText = draft?.text || "";
   const setComposerText = (text: string) =>
-    setDrafts((prev) => ({ ...prev, [chatKey]: { ...prev[chatKey], text } }));
+    setDrafts((prev) => text || prev[chatKey]?.editing
+      ? { ...prev, [chatKey]: { ...prev[chatKey], text } } : forgetDraft(prev, chatKey));
   const pendingCaret = useRef<number | null>(null);
   const focusComposer = (position: number) => { pendingCaret.current = position; };
   React.useLayoutEffect(() => {
@@ -395,9 +408,19 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
     }));
     focusComposer(msg.text.length);
   };
+  const replaceDraft = (expected: ChatDraft | undefined, next: ChatDraft | undefined) => {
+    const update = (prev: Record<string, ChatDraft>) => {
+      if (prev[chatKey] !== expected) return prev;
+      return next ? { ...prev, [chatKey]: next } : forgetDraft(prev, chatKey);
+    };
+    // A pending ledger write can finish after switching away from this page.
+    if (draftCache) draftCache.current = update(draftCache.current);
+    setDrafts(update);
+  };
   const finishDraft = () => {
-    const text = draft?.editing?.previous || "";
-    setDrafts((prev) => prev[chatKey] === draft ? { ...prev, [chatKey]: { text } } : prev);
+    const next = draft?.editing?.previous ? { text: draft.editing.previous } : undefined;
+    replaceDraft(draft, next);
+    return next;
   };
   const copyMessage = useCallback(async (msg: BotChatMessage) => {
     const copied = await window.stark.copyText(msg.text || msg.error || "").catch(() => null);
@@ -607,6 +630,13 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
   }, [updateMessage]);
 
   const currentMessages = ledgerByKey[chatKey] || [];
+  const recallable = useMemo(() => {
+    for (let i = currentMessages.length - 1; i >= 0; i--) {
+      const message = currentMessages[i];
+      if (message.role === "part-divider" && message.partNumber) break;
+      if (message.role === "user") return message;
+    }
+  }, [currentMessages]);
   const { suggestion, alternatives } = botPromptOptions({
     text: composerText, messages: currentMessages, bot: activeBot, group: activeGroup, members: roster,
   });
@@ -926,8 +956,14 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
 
     try {
       if (!retryChief) {
-        const userMsg = await window.stark.botAppendMessage(selected.scope, selected.id, { role: "user", text: raw });
-        finishDraft();
+        const next = finishDraft();
+        let userMsg: BotChatMessage;
+        try {
+          userMsg = await window.stark.botAppendMessage(selected.scope, selected.id, { role: "user", text: raw });
+        } catch (error) {
+          replaceDraft(next, draft);
+          throw error;
+        }
         setLedgerByKey((prev) => ({ ...prev, [chatKey]: [...(prev[chatKey] || []), userMsg] }));
       }
       if (stoppedChats.current.has(chatKey)) return;
@@ -1267,7 +1303,8 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
                             <Copy size={14} />
                           </button>
                           <button className="sbot-action sbot-edit-user" type="button" aria-label="编辑消息"
-                            title="编辑并重新发送" disabled={!!draft?.editing} onClick={() => editMessage(msg)}>
+                            title={msg.id === recallable?.id ? shortcut("编辑上一条消息 (⌘↑)") : "编辑并重新发送"}
+                            disabled={!!draft?.editing} onClick={() => editMessage(msg)}>
                             <Pencil size={14} />
                           </button>
                         </div>
@@ -1336,10 +1373,11 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
               value={composerText}
               members={mentionMembers}
               suggestion={suggestion}
-              alternatives={alternatives}
+              alternatives={ledgerByKey[chatKey] && !draft?.editing ? alternatives : []}
               onChange={setComposerText}
               onSend={handleSend}
               onCancelEdit={draft?.editing ? finishDraft : undefined}
+              onRecall={!composerText && !draft?.editing && recallable ? () => editMessage(recallable) : undefined}
             />
 
             <div className="sbot-composer-bar">
@@ -1674,6 +1712,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
               title={runningByKey[chatKey] ? "请等任务结束后再清空记录" : undefined}
               onClick={async () => {
                 await window.stark.botClearLedger("bot", activeBot.id);
+                if (draft?.editing) finishDraft();
                 setLedgerByKey((prev) => ({ ...prev, [chatKey]: [] }));
                 onShowToast("已清空对话记录");
               }}
@@ -1686,6 +1725,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
                 onClick={async () => {
                   const res = await window.stark.botDeleteBot(activeBot.id);
                   if (res.ok) {
+                    setDrafts((prev) => forgetDraft(prev, chatKey));
                     setTeam(res.team);
                     setSelected({ scope: "bot", id: res.team.bots[0]?.id || "chief" });
                     onShowToast(`已删除 ${activeBot.name}`);
@@ -1837,6 +1877,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
             className="btn-danger-soft"
             onClick={async () => {
               const res = await window.stark.botDeleteGroup(activeGroup.id);
+              if (res.ok) setDrafts((prev) => forgetDraft(prev, chatKey));
               setTeam(res.team);
               setSelected({ scope: "bot", id: res.team.bots[0]?.id || "chief" });
               onShowToast(`已解散群聊 ${activeGroup.name}`);

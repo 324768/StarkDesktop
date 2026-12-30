@@ -95,3 +95,34 @@ test("the total tool error count is independent of the display cap and turn fail
   assert.equal(stats.errorEvents.length,50);
   assert.equal(stats.totals.errors,1);
 });
+
+test("coalesced background scans use the current profile and pick up new writes", async t => {
+  const {log} = setup(t);
+  const service = require("../electron/usage-worker.cjs");
+  t.after(() => service.shutdown());
+  const a = log([turn("a")]);
+  const first = service.scan("all");
+  assert.equal(service.scan("all"), first);
+  const second = service.scan("7d");
+  const [all,week] = await Promise.all([first,second]);
+  assert.equal(all.totals.turns,1);
+  assert.equal(week.range,"7d");
+  assert.equal(week.totals.turns,1);
+  fs.appendFileSync(a,"\n"+JSON.stringify(turn("next")));
+  assert.equal((await service.scan("all")).totals.turns,2);
+  await service.shutdown();
+  assert.equal((await service.scan("all")).totals.turns,2);
+});
+
+test("today changes at local midnight and missing update files never count", t => {
+  const {log,read} = setup(t);
+  const now = new Date(2026, 3, 12, 23, 59, 59, 999).getTime();
+  const clock = t.mock.method(Date,"now",()=>now);
+  log([turn("today",now)]);
+  const empty = log([], "missing");
+  fs.unlinkSync(empty);
+  assert.equal(read("1d").scannedFiles,1);
+  assert.equal(read("1d").totals.turns,1);
+  clock.mock.mockImplementation(()=>now+1);
+  assert.equal(read("1d").totals.turns,0);
+});

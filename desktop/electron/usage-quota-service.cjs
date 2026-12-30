@@ -843,7 +843,7 @@ function formatYmd(tsMs) {
   return `${y}-${m}-${day}`;
 }
 
-function collectGrokSessionFiles() {
+function collectGrokSessionFiles(grokDir) {
   const updateFiles = [];
   const usageJsonFiles = [];
 
@@ -867,22 +867,22 @@ function collectGrokSessionFiles() {
       for (const sd of sessDirs) {
         if (!sd.isDirectory()) continue;
         const up = path.join(cwPath, sd.name, "updates.jsonl");
-        if (fs.existsSync(up)) updateFiles.push(up);
+        updateFiles.push(up);
       }
     }
   };
 
-  scanUpdates(path.join(GROK_DIR, "sessions"));
-  scanUpdates(path.join(GROK_DIR, "archived_sessions"));
+  scanUpdates(path.join(grokDir, "sessions"));
+  scanUpdates(path.join(grokDir, "archived_sessions"));
 
   for (const hostSub of ["agent-host", "agent-host-daemon"]) {
-    const sessRoot = path.join(GROK_DIR, hostSub, "sessions");
+    const sessRoot = path.join(grokDir, hostSub, "sessions");
     if (!fs.existsSync(sessRoot)) continue;
     try {
       for (const sd of fs.readdirSync(sessRoot, { withFileTypes: true })) {
         if (!sd.isDirectory()) continue;
         const uj = path.join(sessRoot, sd.name, "usage.json");
-        if (fs.existsSync(uj)) usageJsonFiles.push(uj);
+        usageJsonFiles.push(uj);
       }
     } catch {
       // ignore
@@ -1059,16 +1059,19 @@ function parseHostUsage(fp, mtimeMs, pushTurn) {
 // Keep only fields used by analytics, never the conversation or stream chunks.
 // The cache is per-process and bounded by both record count and file count.
 const usageCache = new Map();
+const rollups = new Map();
 let cachedRecords = 0;
 function evictUsageFile(fp) {
   const previous = usageCache.get(fp);
   if (!previous) return;
   cachedRecords -= previous.weight;
   usageCache.delete(fp);
+  rollups.clear();
 }
 
 function readUsageFile(fp, parse) {
-  const st = fs.statSync(fp);
+  const st = fs.statSync(fp, {throwIfNoEntry:false});
+  if (!st?.isFile()) return null;
   const stamp = [st.ino, st.size, st.mtimeMs, st.ctimeMs].join(":");
   const hit = usageCache.get(fp);
   if (hit?.stamp === stamp) return hit;
@@ -1085,11 +1088,12 @@ function readUsageFile(fp, parse) {
   return entry;
 }
 
-function collectUsageStatistics(range = "30d") {
+function collectUsageStatistics(range = "30d", grokDir = GROK_DIR) {
+  if (!["1d","7d","30d","all"].includes(range)) range = "30d";
   const nowMs = Date.now();
   let cutoffMs = 0;
   if (range === "1d") {
-    const d = new Date();
+    const d = new Date(nowMs);
     d.setHours(0, 0, 0, 0);
     cutoffMs = d.getTime();
   } else if (range === "7d") {
@@ -1098,7 +1102,28 @@ function collectUsageStatistics(range = "30d") {
     cutoffMs = nowMs - 30 * 86400000;
   }
 
-  const { updateFiles, usageJsonFiles } = collectGrokSessionFiles();
+  const { updateFiles, usageJsonFiles } = collectGrokSessionFiles(grokDir);
+  const entries = [];
+  const files = new Set([...updateFiles, ...usageJsonFiles]);
+  for (const fp of usageCache.keys()) if (!files.has(fp)) evictUsageFile(fp);
+  for (const fp of files) {
+    try {
+      const entry = readUsageFile(fp, fp.endsWith(".jsonl") ? parseUpdates : parseHostUsage);
+      if (entry) entries.push(entry);
+      else evictUsageFile(fp);
+    } catch {
+      evictUsageFile(fp);
+    }
+  }
+  // The four ranges share the same parsed events. Reuse a rollup only while
+  // every file is unchanged AND no event has slid out of the requested range.
+  const zone = new Date(nowMs).getTimezoneOffset();
+  const last = rollups.get(range);
+  if (last && last.zone === zone && cutoffMs >= last.cutoffMs && cutoffMs <= last.oldest &&
+      entries.length === last.entries.length && entries.every((entry, i) => entry === last.entries[i])) {
+    return { ...last.result, generatedAt: nowMs };
+  }
+  let oldest = Infinity;
   const turns = [];
   const errorEvents = [];
   let toolErrors = 0;
@@ -1108,6 +1133,7 @@ function collectUsageStatistics(range = "30d") {
     if (key && seenKeys.has(key)) return;
     if (key) seenKeys.add(key);
     if (!tsMs || tsMs < cutoffMs) return;
+    oldest = Math.min(tsMs, oldest);
     const inp = Math.max(0, Number(input) || 0);
     const out = Math.max(0, Number(output) || 0);
     const cache = Math.max(0, Number(cached) || 0);
@@ -1134,19 +1160,11 @@ function collectUsageStatistics(range = "30d") {
     });
   };
 
-  const files = new Set([...updateFiles, ...usageJsonFiles]);
-  for (const fp of usageCache.keys()) if (!files.has(fp)) evictUsageFile(fp);
-  for (const fp of files) {
-    let entry;
-    try {
-      entry = readUsageFile(fp, fp.endsWith(".jsonl") ? parseUpdates : parseHostUsage);
-    } catch {
-      evictUsageFile(fp);
-      continue;
-    }
+  for (const entry of entries) {
     for (const turn of entry.turns) pushTurn(turn);
     for (const event of entry.errors) {
       if (event.tsMs < cutoffMs) continue;
+      oldest = Math.min(event.tsMs, oldest);
       if (event.kind === "tool") toolErrors++;
       errorEvents.push(event);
     }
@@ -1240,9 +1258,9 @@ function collectUsageStatistics(range = "30d") {
   const sortedErrors = [...errorEvents].sort((a, b) => b.tsMs - a.tsMs).slice(0, 50);
   const cacheHitRate = totalInput > 0 ? Math.min(100, (totalCached / totalInput) * 100) : 0;
 
-  return {
+  const result = {
     range,
-    scannedFiles: updateFiles.length + usageJsonFiles.length,
+    scannedFiles: entries.length,
     totals: {
       turns: turns.length,
       calls: totalCalls,
@@ -1268,8 +1286,12 @@ function collectUsageStatistics(range = "30d") {
       output: r.output,
       cacheRead: r.cacheRead,
     })),
-    generatedAt: Date.now(),
+    generatedAt: nowMs,
   };
+  if (entries.length === usageCache.size) {
+    rollups.set(range, { entries, oldest, cutoffMs, zone, result });
+  }
+  return result;
 }
 
 module.exports = {

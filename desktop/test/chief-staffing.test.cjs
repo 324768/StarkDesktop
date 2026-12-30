@@ -131,6 +131,17 @@ test("a clear new copywriting brief can skip planning only when a single public 
   assert.equal(f.plans.length, 4);
 });
 
+test("a constrained rewrite passes an output budget without modifying the original draft", async t => {
+  const f = fixture(t);
+  await f.run("招个文案高手，写一篇咖啡文案");
+  await f.run("改成80字以内，保留饮品全名");
+  assert.match(f.turns.at(-1).rules, /80 个字符/);
+  assert.match(f.turns.at(-1).text, /Evidence/);
+  await f.run("改成30秒口播稿");
+  assert.match(f.turns.at(-1).rules, /30 秒/);
+  assert.doesNotMatch(f.turns.at(-1).rules, /80 个字符/);
+});
+
 test("an inline task goes directly to a copywriter, real hiring requests never modify the roster", async t => {
   const f = fixture(t);
   await f.run("招聘一个文案高手，月薪9000");

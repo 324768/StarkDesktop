@@ -200,3 +200,29 @@ test("follow-up choices require the previous visible answer and avoid repeating 
   assert.deepEqual(quick("", { messages: [completed], bot: { ...chief, autoDelegate: false } }), []);
   assert.deepEqual(quick("改成", { messages: [completed] }), []);
 });
+
+test("an empty Chief DM suggests only missing specialists and never overwrites typed text", () => {
+  const options = quick("", { members: [chief] });
+  assert.equal(options.length, 2);
+  assert.ok(options.every(o => o.text.startsWith("帮我招募一个")));
+  assert.match(options[0].text, /文案/);
+  assert.ok(quick("").every(o => !o.text.includes("文案")));
+  for (const context of [
+    { bot: writer }, { bot: { ...chief, autoDelegate: false } },
+    { bot: null, group }, { messages: [{ role: "user", text: "早" }] },
+  ]) assert.deepEqual(quick("", context), []);
+  assert.deepEqual(quick("有内容", { members: [chief] }), []);
+});
+
+test("after staffing, task choices name only the confirmed visible member", () => {
+  const custom = { ...writer, name: "Copy Writer" };
+  const options = quick("", { messages: [assigned], members: [chief, custom] });
+  assert.equal(options.length, 2);
+  assert.ok(options.every(o => o.text.startsWith("@Copy Writer ")));
+  for (const roster of [
+    [chief], [chief, { ...custom, isPrivate: true }],
+    [chief, custom, { ...custom, id: "second" }],
+    [chief, { ...custom, name: "所有人" }],
+  ]) assert.deepEqual(quick("", { messages: [assigned], members: roster }), []);
+  assert.deepEqual(quick("", { messages: [{ ...assigned, error: "未完成" }] }), []);
+});

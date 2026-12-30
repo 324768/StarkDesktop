@@ -18,7 +18,7 @@ function inspectBrief(text, members) {
   const task = text.trim().replace(/^[@＠]chief[\s，,：:]*/i, "");
   if (task.length > 240 || /[\r\n@＠?？]|[。！？].+/.test(task) ||
       /亲自|你来|主控|团队|协作|分工|分别|各自|一起|先|然后|接着|接下来|再由|之后|最后/.test(task) ||
-      /发布|发送|发到|提交|推送|上线|部署|运行|执行|修改原|删除|上传|付款|下单|联系客户/.test(task) ||
+      /发布|发送|发到|发给|提交|推送|上线|部署|运行|执行|修改原|删除|上传|付款|下单|联系客户/.test(task) ||
       /是否|能否|如何|怎么|为什么|需要什么|不要|不必|不用|方案|计划|教程|招聘|[吗呢][。！!]*$/.test(task) ||
       /(?:并且?|同时|再|后|以及|还要|[，,；;])\s*(?:再|帮我|请|给我)?(?:做|写|生成|分析|开发|设计|实现|统计|计算|修复|修改|创建|调研|检索|查询|整理|汇总|核对|安排)/.test(task) ||
       members.some(m => m.name && task.includes(m.name))) return { planning: true };
@@ -39,17 +39,23 @@ function inspectBrief(text, members) {
     return { task, skill: "analysis" };
   if (research && (/^(?:调研|检索)/.test(brief) || /资料|报告|来源|链接|文档|论文|出处|文献/.test(brief)))
     return { task, skill: "research" };
-  return { task };
+  // A topic without an actionable verb is useful for detecting a change of
+  // subject in a follow-up, but not sufficient for a new assignment.
+  const topic = software ? "code" : copy ? "writing" : metrics ? "analysis"
+    : /调研|搜集|检索/.test(brief) ? "research" : undefined;
+  return { task, topic };
 }
 
 function specialistTask(text, members) {
   const { skill, task } = inspectBrief(text, members);
-  if (!skill) return;
+  // If followUp could not identify the previous author, choosing a new one
+  // purely by skill would send a context-dependent request without its source.
+  if (!skill || /刚才|上次|上面|之前|上一[条版次段]|前一[条版次段]|那篇/.test(task)) return;
   const matching = members.filter(m => !m.isPrivate && hasSkill(m, skill));
   if (matching.length === 1) return { botId: matching[0].id, task };
 }
 
-const command = /^(?:(?:请|麻烦|帮我|替我)\s*)?(?:整理|核对|复核|检查|查看|看看|查找|查阅|搜索|查询|调研|审核|分析|统计|汇总|计算|比较|解释|总结|起草|写|拟|想|设计|提出|给我|给出|给|推荐|修改|优化|润色|修复|实现|开发|测试|翻译)/;
+const command = /^(?:(?:请|麻烦|帮我|替我)\s*)?(?:整理|核对|复核|检查|查看|看看|查找|查阅|搜索|查询|调研|审核|分析|统计|汇总|计算|比较|解释|总结|起草|写|拟|想|设计|提出|给我|给出|给|推荐|修改|改成|改为|缩短|重写|优化|润色|修复|实现|开发|测试|翻译)/;
 const ambiguous = "无法唯一确定当前对话的负责人，请核对成员名称或使用 @ 点名。";
 
 // Parse a complete instruction, never search for names inside the body. All

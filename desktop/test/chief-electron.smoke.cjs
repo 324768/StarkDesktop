@@ -214,6 +214,34 @@ async function checkIdentity(page, fixture, cwd, app) {
   return id;
 }
 
+async function checkWorkspaceDrafts(page, cwd) {
+  // The identity scenario created one ordinary workspace session via IPC.
+  await page.reload();
+  const input = page.locator(".composer-textarea").first();
+  await input.waitFor();
+  const switchBack = async () => {
+    await page.keyboard.press("Control+k");
+    const quick = page.locator("dialog.quick-switch");
+    const target = quick.locator("[role=option]").filter({ hasText: /workspace/i });
+    await target.first().waitFor();
+    await quick.locator("input").fill(cwd.split(/[\\/]/).at(-1));
+    await quick.locator("input").press("Enter");
+    await quick.waitFor({ state: "hidden" });
+  };
+  await page.keyboard.press("Control+n");
+  await input.fill("第一份未发送文字");
+  await switchBack();
+  assert.equal(await input.inputValue(), "");
+  await input.fill("第二份未发送文字");
+  await page.keyboard.press("Control+n");
+  assert.equal(await input.inputValue(), "第一份未发送文字");
+  await input.fill("");
+  await switchBack();
+  assert.equal(await input.inputValue(), "第二份未发送文字");
+  await input.fill("");
+  console.log("workspace drafts are isolated when switching conversations");
+}
+
 async function checkTeam(page, fixture, app) {
   if ((await page.locator(".brand-switcher").innerText()).trim() !== "F.R.I.D.A.Y") {
     await page.locator(".brand-switcher").click();
@@ -232,6 +260,19 @@ async function checkTeam(page, fixture, app) {
   await quick.locator("input").press("Escape");
   await quick.waitFor({ state: "hidden" });
   console.log("Ctrl+K opened a public member, Escape closed without switching");
+  const input = page.locator(".sbot-composer-textarea");
+  await input.fill("团队未发的草稿");
+  await page.locator(".brand-switcher").click();
+  await page.locator(".mode-switch-option").filter({hasText:"S.T.A.R.K."}).click();
+  await page.locator(".composer-textarea").first().waitFor();
+  assert.equal(await page.locator(".composer-textarea").first().inputValue(), "");
+  await page.keyboard.press("Control+k");
+  await quick.locator("input").fill("Analyst");
+  await quick.locator("input").press("Enter");
+  await input.waitFor();
+  assert.equal(await input.inputValue(), "团队未发的草稿");
+  await input.fill("");
+  console.log("team drafts survived a workspace round trip and stayed isolated");
   const send = async instruction => {
     const textarea = page.locator(".sbot-composer-textarea");
     await textarea.fill(instruction);
@@ -447,9 +488,16 @@ async function main() {
     console.log("Windows Ctrl+B toggled the sidebar both ways");
     const profile = await page.evaluate(() => window.stark.getAppInfo());
     assert.equal(profile.starkDir, path.join(home, ".stark"));
+    const ranges = await page.evaluate(async () => {
+      const scans = ["1d","all","7d","30d"].map(range => window.stark.getUsageStats(range));
+      return (await Promise.all(scans)).map(s => [s.range, s.totals.turns]);
+    });
+    assert.deepEqual(ranges, [["1d",0],["all",0],["7d",0],["30d",0]]);
+    console.log("usage worker inspected only the temporary profile");
     assert.equal((await page.evaluate(() => window.stark.backendStatus())).running, true);
     const workspaceId = process.argv.includes("--team") ? null : await checkIdentity(page, fixture, cwd, app);
     if (!process.argv.includes("--identity")) {
+      if (workspaceId) await checkWorkspaceDrafts(page, cwd);
       assert.equal(await page.evaluate(dir => window.stark.gitBranchName(dir), cwd), "");
       await checkTeam(page, fixture, app);
       await page.evaluate(() => window.stark.backendRestart());

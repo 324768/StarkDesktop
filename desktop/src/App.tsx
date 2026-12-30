@@ -48,12 +48,13 @@ import { SideWorkspace } from "./components/SideWorkspace";
 import { SettingsPage } from "./components/SettingsPage";
 import { SketchModal } from "./components/SketchModal";
 import { ProfilePage } from "./components/ProfilePage";
-import { StarkBotView } from "./components/StarkBotView";
+import { StarkBotView, type ChatDraft } from "./components/StarkBotView";
 import { getChineseEffortLabel } from "./components/PowerSlider";
 import { I18nProvider, resolveLanguageCode, translateRaw } from "./i18n";
 import { baseName, normPath } from "./projectPath";
 import { desktopModifier, nativeNewWindowShortcut } from "./desktopShortcuts";
 import { QuickSwitch } from "./components/QuickSwitch";
+import { useWorkspaceDraft } from "./useWorkspaceDraft";
 import {
   AgentsView,
   AutomationsView,
@@ -154,6 +155,7 @@ export const App: React.FC = () => {
     friday: null,
   });
   const [botTeam, setBotTeam] = useState<BotTeamState>({ version: 1, bots: [], groups: [] });
+  const botDraftCache = useRef<Record<string, ChatDraft>>({});
   const [selectedBotTarget, setSelectedBotTarget] = useState<{ scope: "bot" | "group"; id: string }>({
     scope: "bot",
     id: "chief",
@@ -230,11 +232,12 @@ export const App: React.FC = () => {
   queuedBySessionRef.current = queuedBySession;
   const steerPendingRef = useRef<Record<string, { text: string; attachments?: string[] } | null>>({});
   const [sourcesBySession, setSourcesBySession] = useState<Record<string, string[]>>({});
-  const [pendingAttachments, setPendingAttachments] = useState<string[]>([]);
+  const { composerText, setComposerText, pendingAttachments, setPendingAttachments,
+    pendingQuotes, setPendingQuotes, attachDraft, consumeDraft, prepareFork } =
+    useWorkspaceDraft(activeSessionId, selectedProjectForNewChat, appMode === "friday");
   const pendingAttachmentsRef = useRef<string[]>([]);
   pendingAttachmentsRef.current = pendingAttachments;
   const [attachmentThumbs, setAttachmentThumbs] = useState<Record<string, string>>({});
-  const [pendingQuotes, setPendingQuotes] = useState<QuoteComment[]>([]);
   const pendingQuotesRef = useRef<QuoteComment[]>([]);
   pendingQuotesRef.current = pendingQuotes;
   const [fridayTyping, setFridayTyping] = useState(false);
@@ -244,7 +247,6 @@ export const App: React.FC = () => {
   const [voiceToggleNonce, setVoiceToggleNonce] = useState(0);
   const [pendingPermission, setPendingPermission] = useState<PermissionRequest | null>(null);
 
-  const [composerText, setComposerText] = useState("");
   const [sessionStart, setSessionStart] = useState<"idle" | "starting" | "auth">("idle");
   const openAuthSettings = (section: "providers" | "account") => {
     setSettingsSection(section);
@@ -1374,9 +1376,6 @@ export const App: React.FC = () => {
       setGitStatus(null);
     }
     setActiveSessionId(null);
-    setComposerText("");
-    setPendingAttachments([]);
-    setPendingQuotes([]);
     setPendingPermission(null);
     setContextUsedTokens(0);
     setSessionUsage(null);
@@ -1388,7 +1387,6 @@ export const App: React.FC = () => {
     setActiveNav("chat");
     activeSessionRef.current = t.sessionId;
     setActiveSessionId(t.sessionId);
-    setPendingQuotes([]);
     setActiveCwd(t.cwd);
     setActiveProject(t.projectRoot || t.cwd);
     if (recordHistory) pushHistory(t.sessionId);
@@ -1544,10 +1542,9 @@ export const App: React.FC = () => {
 
     let sessionId = activeSessionId;
     let startingSession = !sessionId;
-    let sessionCwd =
-      (!sessionId && selectedProjectForNewChat === null
-        ? appInfo?.starkDir || appInfo?.defaultRepoRoot || ""
-        : selectedProjectForNewChat || activeCwd || activeProject || appInfo?.defaultRepoRoot || "");
+    let sessionCwd = sessionId
+      ? activeCwd || activeProject || appInfo?.defaultRepoRoot || ""
+      : selectedProjectForNewChat || appInfo?.starkDir || appInfo?.defaultRepoRoot || "";
 
     try {
       if (!sessionId) {
@@ -1618,6 +1615,7 @@ export const App: React.FC = () => {
           delete nextMap[prevDraftKey];
           return nextMap;
         });
+        attachDraft(sessionId!);
         setActiveSessionId(sessionId);
         activeSessionRef.current = sessionId;
         currentThreadKeyRef.current = sessionId!;
@@ -1644,11 +1642,7 @@ export const App: React.FC = () => {
       }
 
       // Only clear the submitted draft once the session is ready. Keep edits made while waiting.
-      if (!directText) {
-        setComposerText((current) => (current === composerText ? "" : current));
-        setPendingQuotes((current) => current.filter((q) => !quotesToSend.includes(q)));
-      }
-      setPendingAttachments((current) => current.filter((path) => !atts.includes(path)));
+      consumeDraft(sessionId!, directText ? undefined : composerText, quotesToSend, atts);
 
       const sid = sessionId!;
       if (atts.length > 0) {
@@ -1924,8 +1918,6 @@ export const App: React.FC = () => {
           : null;
       setActiveSessionId(validCandidate);
       activeSessionRef.current = validCandidate;
-      setPendingQuotes([]);
-      setPendingAttachments([]);
     }
   };
 
@@ -2881,8 +2873,8 @@ export const App: React.FC = () => {
         onForkThread={(th) => {
           const msgs = messagesBySession[th.sessionId] || [];
           const lastText = msgs.filter((m) => m.role === "user").pop()?.text || "";
+          if (!prepareFork(th.cwd || activeCwd, lastText)) return showToast("项目中有未发送的草稿，请先处理再分叉");
           handleNewThread(th.cwd || activeCwd);
-          if (lastText) setComposerText(lastText);
           showToast("已分叉到新聊天");
         }}
         onOpenThreadNewWindow={(th) => {
@@ -3004,6 +2996,7 @@ export const App: React.FC = () => {
         ) : appMode === "bot" ? (
           <>
           <StarkBotView
+            draftCache={botDraftCache}
             sidebarCollapsed={sidebarCollapsed}
             onExpandSidebar={() => setSidebarCollapsed(false)}
             team={botTeam}
@@ -3132,8 +3125,8 @@ export const App: React.FC = () => {
           }}
           onForkThread={() => {
             const lastText = activeMessages.filter((m) => m.role === "user").pop()?.text || "";
+            if (!prepareFork(activeCwd, lastText)) return showToast("项目中有未发送的草稿，请先处理再分叉");
             handleNewThread(activeCwd);
-            if (lastText) setComposerText(lastText);
             showToast("已分叉到新聊天");
           }}
           onOpenNewWindow={() => {

@@ -61,6 +61,7 @@ const providerService = require("./provider-service.cjs");
 const quick = require("./quick-providers.cjs");
 const { ProviderHeaderProxy } = require("./provider-header-proxy.cjs");
 const usageQuotaService = require("./usage-quota-service.cjs");
+const usageWorker = require("./usage-worker.cjs");
 const powertoolsService = require("./powertools-service.cjs");
 const botService = require("./bot-service.cjs");
 const { BotRuntime } = require("./bot-runtime.cjs");
@@ -2745,7 +2746,7 @@ function registerIpc() {
     return { ok: true, provider: quick.publicProvider(updated) };
   });
   ipcMain.handle("usage:stats", (_, range) =>
-    usageQuotaService.collectUsageStatistics(range || "30d")
+    usageWorker.scan(range || "30d")
   );
 
   // --- S.T.A.R.K. Powertools (adapted 1:1 from WhiteBr1ck/agy-powertools + auto-updater) ---
@@ -4637,6 +4638,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("before-quit", () => {
+  void usageWorker.shutdown();
   try {
     if (skydiveAutoUpdateTimer) {
       clearInterval(skydiveAutoUpdateTimer);

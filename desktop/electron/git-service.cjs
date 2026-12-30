@@ -95,40 +95,31 @@ function parseNumstat(output) {
 
 const UNTRACKED_LIMIT = 512 * 1024;
 
-async function countUntrackedLines(root, relPath) {
+async function inspectUntracked(root, relPath, preview = false) {
+  const result = { patch: "", additions: 0 };
   try {
     const abs = path.join(root, relPath);
     const stat = await fs.promises.stat(abs);
-    if (!stat.isFile()) return 0;
-    if (stat.size > UNTRACKED_LIMIT) return 1;
-    const bytes = await fs.promises.readFile(abs);
-    // Match buildUntrackedPatch's split("\n") without allocating a string or patch.
-    let count = 1;
-    for (let i = 0; i < bytes.length; i++) if (bytes[i] === 10) count++;
-    return count;
-  } catch {
-    return 0;
-  }
-}
-
-function buildUntrackedPatch(root, relPath) {
-  try {
-    const abs = path.join(root, relPath);
-    const stat = fs.statSync(abs);
-    if (!stat.isFile()) return { patch: "", additions: 0 };
+    if (!stat.isFile()) return result;
     if (stat.size > UNTRACKED_LIMIT) {
-      return { patch: `--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1,1 @@\n+[Binary or large file: ${stat.size} bytes]\n`, additions: 1 };
+      result.additions = 1;
+      if (preview) result.patch = `--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1,1 @@\n+[Binary or large file: ${stat.size} bytes]\n`;
+      return result;
     }
-    const content = fs.readFileSync(abs, "utf8");
-    const lines = content.split("\n");
-    const body = lines.map((l) => `+${l}`).join("\n");
-    return {
-      patch: `diff --git a/${relPath} b/${relPath}\nnew file mode 100644\n--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1,${lines.length} @@\n${body}\n`,
-      additions: lines.length,
-    };
+    const text = await fs.promises.readFile(abs, "utf8");
+    // Count LF delimiters with native string search. Include the last row
+    // even when it is empty, matching the patch renderer's split("\n").
+    let count = 1;
+    for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) count++;
+    result.additions = count;
+    if (preview) {
+      const body = "+" + text.replaceAll("\n", "\n+");
+      result.patch = `diff --git a/${relPath} b/${relPath}\nnew file mode 100644\n--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1,${count} @@\n${body}\n`;
+    }
   } catch {
-    return { patch: "", additions: 0 };
+    // The file may have been removed since Git enumerated it.
   }
+  return result;
 }
 
 async function getStatusAndDiffs(cwd) {
@@ -188,7 +179,7 @@ async function getStatusAndDiffs(cwd) {
   const batchSize = 16;
   for (let i = 0; i < pending.length; i += batchSize) {
     await Promise.all(pending.slice(i, i + batchSize).map(async f => {
-      f.additions = await countUntrackedLines(info.root, f.path);
+      f.additions = (await inspectUntracked(info.root, f.path)).additions;
     }));
   }
 
@@ -208,43 +199,45 @@ async function getStatusAndDiffs(cwd) {
 }
 
 async function getFileDiff(cwd, filePath, options = {}) {
-  const info = await getRepoInfo(cwd);
-  if (!info.isGitRepo) return { patch: "" };
-  const root = info.root;
-
+  if (!filePath) return { patch: "" };
   if (options.untracked) {
-    return { patch: buildUntrackedPatch(root, filePath).patch };
+    const root = await runGit(cwd, ["rev-parse", "--show-toplevel"]).catch(() => null);
+    if (!root) return { patch: "" };
+    const { patch } = await inspectUntracked(root.stdout.trimEnd(), filePath, true);
+    return { patch };
   }
 
-  const args = options.staged
-    ? ["diff", "--cached", "--", filePath]
-    : ["diff", "HEAD", "--", filePath];
-
-  try {
-    const res = await runGit(root, args);
-    if (res.stdout.trim()) return { patch: res.stdout };
-    // Fallback for newly staged or empty HEAD repos
-    const fallback = await runGit(root, ["diff", "--cached", "--", filePath]).catch(() => ({ stdout: "" }));
-    if (fallback.stdout.trim()) return { patch: fallback.stdout };
-    const unstaged = await runGit(root, ["diff", "--", filePath]).catch(() => ({ stdout: "" }));
-    return { patch: unstaged.stdout };
-  } catch {
-    const unstaged = await runGit(root, ["diff", "--", filePath]).catch(() => ({ stdout: "" }));
-    return { patch: unstaged.stdout };
+  // Status paths are root-relative and literal, even from a nested cwd.
+  // A path like note[1].txt must not match the unrelated note1.txt.
+  const target = ":(top,literal)" + filePath;
+  // HEAD is absent in an unborn repository. Try the index before falling
+  // back to worktree-only changes, and never query the index twice.
+  const modes = options.staged ? [["--cached"], []] : [["HEAD"], ["--cached"], []];
+  for (const mode of modes) {
+    const result = await runGit(cwd, ["diff", "--no-relative", ...mode, "--", target]).catch(() => null);
+    if (result?.stdout.trim()) return { patch: result.stdout };
   }
+  return { patch: "" };
+}
+
+function runGitForPaths(root, args, paths) {
+  // A single selection is a filename from the drawer, not a Git wildcard.
+  // Keep the existing pathspec behavior for explicit batches.
+  const prefix = paths.length === 1 ? ["--literal-pathspecs"] : [];
+  return runGit(root, [...prefix, ...args, "--", ...paths]);
 }
 
 async function stageFiles(cwd, paths) {
   const info = await getRepoInfo(cwd);
-  const args = paths && paths.length > 0 ? ["add", "--", ...paths] : ["add", "-A"];
-  await runGit(info.root, args);
+  if (paths?.length) await runGitForPaths(info.root, ["add"], paths);
+  else await runGit(info.root, ["add", "-A"]);
   return getStatusAndDiffs(info.root);
 }
 
 async function unstageFiles(cwd, paths) {
   const info = await getRepoInfo(cwd);
-  const args = paths && paths.length > 0 ? ["reset", "HEAD", "--", ...paths] : ["reset", "HEAD"];
-  await runGit(info.root, args);
+  if (paths?.length) await runGitForPaths(info.root, ["reset", "HEAD"], paths);
+  else await runGit(info.root, ["reset", "HEAD"]);
   return getStatusAndDiffs(info.root);
 }
 
@@ -256,8 +249,8 @@ async function discardFile(cwd, filePath, untracked) {
       fs.rmSync(target, { recursive: true, force: true });
     }
   } else {
-    await runGit(info.root, ["checkout", "--", filePath]).catch(async () => {
-      await runGit(info.root, ["restore", "--staged", "--worktree", "--", filePath]);
+    await runGitForPaths(info.root, ["checkout"], [filePath]).catch(async () => {
+      await runGitForPaths(info.root, ["restore", "--staged", "--worktree"], [filePath]);
     });
   }
   return getStatusAndDiffs(info.root);

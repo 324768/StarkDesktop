@@ -138,3 +138,93 @@ test("do not guess an ambiguous name or partially dispatch an invalid list", asy
   const { message } = await run("请让小周助理核对金额", { bots, clarify: true });
   assert.doesNotMatch(message.error, /私密|顾问|private/);
 });
+
+test("copywriting suggestions and ordinary revision language use only the author's own last draft", async () => {
+  for (const text of [
+    "让他继续润色刚才的小红书文案，再给出三个不同风格的标题。",
+    "改成60秒口播稿", "改成120字以内", "改成适合朋友圈的短文案。",
+    "让他把第一段压到80字", "不要太正式了，改得更口语化一点", "加两三个话题标签吧",
+    "结尾有点生硬，换个自然的说法", "保留开头那句话，剩下的重写",
+    "再精简一点，不要表情包", "把这三个标题写得更口语化", "Writer，改成30秒口播稿",
+  ]) {
+    const { message, turns, plans } = await run(text, { history: [previous("writer")] });
+    assert.equal(plans.length, 0, text);
+    assert.equal(message.botId, "writer", text);
+    assert.equal(turns.length, 1);
+    assert.match(turns[0].text, /SAMPLE_DRAFT/, text);
+    assert.doesNotMatch(message.delegation[0].task, /SAMPLE_DRAFT/);
+  }
+});
+
+test("a named revision of a joint result keeps the workers' materials separate", async () => {
+  const combined = {
+    role: "bot", botId: "chief", text: "CHIEF_ONLY",
+    delegation: [...previous("writer", "COPY_ONLY").delegation, ...previous("data", "FIGURES_ONLY").delegation],
+  };
+  for (const text of ["@Writer 改为100字以内", "@Writer 改成两句话，@小夏 用表格展示上次的数据"]) {
+    const { turns } = await run(text, { history: [combined] });
+    assert.match(turns[0].text, /COPY_ONLY/);
+    assert.doesNotMatch(turns[0].text, /FIGURES_ONLY|CHIEF_ONLY/);
+    if (text.includes("@小夏")) {
+      assert.match(turns[1].text, /FIGURES_ONLY/);
+      assert.doesNotMatch(turns[1].text, /COPY_ONLY|CHIEF_ONLY/);
+    }
+  }
+  assert.equal((await run("改得简洁一点", { history: [combined] })).plans.length, 1);
+});
+
+test("new source material never inherits a previous draft, even for the same recipient", async () => {
+  for (const text of [
+    "润色这段商品文案：这是我自己的原稿", "@Writer 修改这段新稿：欢迎光临",
+    "帮我修改另一篇小红书文案，素材见附件", "重写下方文章\n我的新稿",
+    "@Writer 给这个新产品写个标题", "给小周的海报写三条文案",
+  ]) {
+    const { turns } = await run(text, { history: [previous("writer")] });
+    for (const t of turns.filter(t => !t.onSession)) assert.doesNotMatch(t.text, /SAMPLE_DRAFT/, text);
+  }
+});
+
+test("no stale, failed, private, malformed or duplicate-name history is inherited by a different worker", async () => {
+  const duplicate = { id: "other", name: "Writer", role: "第二位写手" };
+  const before = previous("writer");
+  for (const history of [
+    [before, { role: "part-divider", partNumber: 2 }], [before, { role: "user", text: "换个话题" }],
+    [{ ...before, streaming: true }], [{ ...before, botId: "data" }],
+    [{ ...before, staffedBotId: "data" }],
+    [{ ...before, delegation: [{ ...before.delegation[0], status: "failed" }] }],
+  ]) {
+    const { plans } = await run("改成120字以内", { history });
+    assert.equal(plans.length, 1);
+  }
+  const history = [before];
+  const renamed = roster.map(m => m.id === "writer" ? { ...m, name: "已改名" } : m);
+  const changed = await run("@Writer 改成60秒口播稿", { history, bots: [...renamed, duplicate] });
+  assert.equal(changed.message.botId, "other");
+  assert.doesNotMatch(changed.turns[0].text, /SAMPLE_DRAFT/);
+  await run("Writer，改成120字以内", { history, bots: [...roster, duplicate], clarify: true });
+  const hidden = roster.map(m => m.id === "writer" ? { ...m, isPrivate: true } : m);
+  const blocked = await run("改成120字以内", { history, bots: [...hidden, duplicate] });
+  assert.equal(blocked.plans.length, 1);
+  assert.doesNotMatch(JSON.stringify(blocked.plans), /SAMPLE_DRAFT/);
+  for (const options of [
+    { history: [before, { role: "part-divider", partNumber: 2 }] },
+    { history: [before], bots: [...hidden, duplicate] },
+    { history: [{ ...before, error: "已停止" }] },
+  ]) {
+    const missing = await run("润色刚才的文案", options);
+    assert.equal(missing.plans.length, 1);
+    assert.deepEqual(missing.turns.map(t => t.botName), ["Chief"]);
+    assert.doesNotMatch(JSON.stringify(missing.plans), /SAMPLE_DRAFT/);
+  }
+});
+
+test("ambiguous questions and new domains are not automatically treated as revisions", async () => {
+  for (const text of [
+    "改成60秒口播稿并发布到小红书", "改成120字再发给客户", "改成一段 Python 代码",
+    "再来一份上月销售数据的分析报告", "继续帮我调研竞品并写一篇笔记",
+    "修改合同有什么风险？", "优化一下另一份文件", "保留旧稿，先让团队分别讨论",
+  ]) {
+    const { plans } = await run(text, { history: [previous("writer")] });
+    assert.equal(plans.length, 1, text);
+  }
+});

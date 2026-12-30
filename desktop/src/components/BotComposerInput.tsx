@@ -3,6 +3,7 @@ import { Users } from "lucide-react";
 import type { BotProfile } from "../types";
 import type { BotPromptAction } from "../botSuggestions";
 import { parseBotMentions } from "../botMentions.mjs";
+import { desktopModifier } from "../desktopShortcuts";
 import { BotAvatar } from "./BotCharacter";
 
 interface Props {
@@ -15,10 +16,13 @@ interface Props {
   onChange: (text: string) => void;
   onSend: () => void;
   onCancelEdit?: () => void;
+  onRecall?: () => void;
 }
 
 // Keep the caret and composition state local to the selected conversation.
-export function BotComposerInput({ inputRef, value, placeholder, members, suggestion, alternatives, onChange, onSend, onCancelEdit }: Props) {
+export function BotComposerInput({
+  inputRef, value, placeholder, members, suggestion, alternatives, onChange, onSend, onCancelEdit, onRecall,
+}: Props) {
   const listId = useId();
   const menu = useRef<HTMLDivElement>(null);
   const [composing, setComposing] = useState(false);
@@ -92,7 +96,15 @@ export function BotComposerInput({ inputRef, value, placeholder, members, sugges
   };
 
   const handleKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (composing || e.nativeEvent.isComposing || e.keyCode === 229 || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (composing || e.nativeEvent.isComposing || e.keyCode === 229 || e.shiftKey || e.altKey) return;
+    if (e.ctrlKey || e.metaKey) {
+      if (e.key === "ArrowUp" && onRecall && desktopModifier(e.nativeEvent)) {
+        e.preventDefault();
+        e.stopPropagation();
+        onRecall();
+      }
+      return;
+    }
     if (options.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
       setHighlight((selected + (e.key === "ArrowDown" ? 1 : -1) + options.length) % options.length);

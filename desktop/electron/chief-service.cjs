@@ -1,7 +1,7 @@
 const { randomUUID } = require("node:crypto");
 const botService = require("./bot-service.cjs");
 const { staffingRequest, assignSpecialist, followUp } = require("./chief-staffing.cjs");
-const { specialistTask, directedTasks } = require("./chief-routing.cjs");
+const { specialistTask, directedTasks, hasSkill } = require("./chief-routing.cjs");
 const { parseBotMentions, wantsChiefReview } = require("../src/botMentions.mjs");
 
 const PLAN_RULES = [
@@ -60,11 +60,23 @@ function namedAssignments(mentions, text) {
   return targets.map(bot => ({ botId: bot.id, task: cleanText }));
 }
 
-function roleRules(db, bot, group, worker, direct = false) {
+function copywritingRules(task) {
+  // Budget comes from the current instruction only, never the attached source draft.
+  const chars = /(?:^|[^\d])([1-9]\d{0,4})\s*字(?:以[内下]|内|之内)/.exec(task)?.[1];
+  const seconds = /(?:^|[^\d])([1-9]\d{0,2})\s*秒(?:钟)?(?:的)?(?:口播|短视频)/.exec(task)?.[1];
+  return [
+    "按用户指定的格式和数量交稿。未要求解释时只给成品，不附创作分析、备选方案或追问。纯文本改稿请直接完成。",
+    chars && "本次成品最多 " + chars + " 个字符，含标点。交稿前自行核对，超长先压缩，不展示计算步骤。",
+    seconds && "目标时长 " + seconds + " 秒，按自然语速控制篇幅。除非用户要求其他格式，只给一版可直接朗读的口播正文。",
+  ].filter(Boolean).join("\n");
+}
+
+function roleRules(db, bot, group, worker, direct = false, task = "") {
   const mem = (scope, id) => db.readMemory(scope, id).content?.trim().slice(0, 5000);
   return [
     "你是 S.T.A.R.K. 的 F.R.I.D.A.Y 团队成员「" + bot.name + "」，职责是" + bot.role + "。",
     bot.instructions,
+    direct && hasSkill(bot, "writing") && copywritingRules(task),
     direct ? "这是用户交给你的任务。请以你自己的身份直接向用户交付成品，不写内部汇报或转交说明。不允许再次分派或扩大授权。"
       : worker ? "只执行 Chief 交办的子任务。不要再次分派，不能扩大授权范围。报告实际完成项、证据和未完成项。"
       : "你是主控 Chief。直接向用户交付最终结果，区分已完成、失败和待确认的事项。",
@@ -170,14 +182,15 @@ class ChiefService {
       const directed = enabled && !named && directedTasks(brief, members, initial.bots);
       const request = enabled && !named && !directed && staffingRequest(brief);
       let targeted;
-      let prior = "";
+      const priorByMember = new Map();
       if (named || directed) {
         const entries = directed || namedAssignments(mentions, text);
-        if (entries.length === 1) {
-          entries[0] = followUp(entries[0].task, history, members, entries[0].botId) || entries[0];
-          prior = entries[0].prior || "";
-        }
-        message.delegation = assignments({ assignments: entries }, members);
+        const tasks = entries.map(entry => {
+          const follow = followUp(entry.task, history, members, entry.botId);
+          if (follow?.prior) priorByMember.set(entry.botId, follow.prior);
+          return follow || entry;
+        });
+        message.delegation = assignments({ assignments: tasks }, members);
       } else if (request) {
         update("Chief 正在安排负责人");
         signal.throwIfAborted();
@@ -207,7 +220,7 @@ class ChiefService {
             "。把具体需求发给我，成员会在这里直接回复。";
           return;
         }
-        prior = targeted.prior || "";
+        if (targeted.prior) priorByMember.set(targeted.botId, targeted.prior);
         message.delegation = assignments({ assignments: [targeted] }, current.members);
       } else if (!named && !directed && enabled && (members.length || request?.roles)) {
         const eligible = request?.roles ? roster().members : members;
@@ -248,9 +261,9 @@ class ChiefService {
         try {
           if ((!fresh.enabled && !named) || !member) throw new Error("已关闭自动分派或成员不再可用。");
           const response = await this.turn({
-            ...options(member), signal, rules: roleRules(this.db, member, fresh.group, true, direct),
+            ...options(member), signal, rules: roleRules(this.db, member, fresh.group, true, direct, item.task),
             onText: direct ? streamAnswer : undefined,
-            text: "[CHIEF_ASSIGNMENT]\n" + item.task + prior,
+            text: "[CHIEF_ASSIGNMENT]\n" + item.task + (priorByMember.get(item.botId) || ""),
           });
           signal.throwIfAborted();
           if (!roster().members.some(b => b.id === item.botId)) throw new Error("成员已离开当前对话。");
