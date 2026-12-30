@@ -69,6 +69,9 @@ contextBridge.exposeInMainWorld("stark", {
 
   // Model Providers & Gateways
   listProviders: () => ipcRenderer.invoke("providers:list"),
+  getQuickOpenAIEndpoint: () => ipcRenderer.invoke("providers:quick-openai-endpoint"),
+  quickConfigureProviders: (input) => ipcRenderer.invoke("providers:quick-configure", input),
+  testQuickProvider: (id) => ipcRenderer.invoke("providers:quick-test", id),
   saveProvider: (input) => ipcRenderer.invoke("providers:save", input),
   deleteProvider: (id) => ipcRenderer.invoke("providers:delete", id),
   setActiveProvider: (id) => ipcRenderer.invoke("providers:set-active", id),

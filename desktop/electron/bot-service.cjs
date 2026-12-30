@@ -20,9 +20,31 @@ function ensureBotDirs() {
   fs.mkdirSync(path.join(MEMORY_DIR, "groups"), { recursive: true });
 }
 
+function deepSeekBot(defaultCwd) {
+  const now = new Date().toISOString();
+  return {
+    id: "deepseek-bot",
+    name: "DeepSeek Bot",
+    role: "中文写作、分析与编程",
+    isMain: false,
+    isPrivate: false,
+    color: "deepseek",
+    character: "orbit",
+    modelId: "deepseek-flash",
+    reasoningEffort: "",
+    cwd: defaultCwd || os.homedir(),
+    approvalMode: "ask",
+    instructions: "你是团队成员 DeepSeek Bot，擅长中文写作、数据分析和编程。优先使用用户的语言回答，说明依据和不确定之处。在群聊中接续队友的工作，避免重复。",
+    acpSessionId: null,
+    partNumber: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 function defaultTeam(defaultCwd) {
   return {
-    version: 1,
+    version: 2,
     bots: [
       {
         id: "chief",
@@ -43,49 +65,67 @@ function defaultTeam(defaultCwd) {
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       },
+      deepSeekBot(defaultCwd),
     ],
     groups: [],
   };
 }
 
 function readTeam(defaultCwd) {
-  ensureBotDirs();
+  if (!fs.existsSync(TEAM_FILE)) return writeTeam(defaultTeam(defaultCwd));
+  let team;
   try {
-    if (fs.existsSync(TEAM_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(TEAM_FILE, "utf8"));
-      const bots = (
-        Array.isArray(parsed?.bots) && parsed.bots.length > 0
-          ? parsed.bots
-          : defaultTeam(defaultCwd).bots
-      ).map((b) =>
-        b?.id === "chief" && b.role === "Main Bot · 团队总管"
-          ? {
-              ...b,
-              role: "Omnitrix 主控 · 团队总管",
-              instructions: String(b.instructions || "").replace(/S\.T\.A\.R\.K\. Bot/g, "Omnitrix"),
-            }
-          : b
-      );
-      const groups = Array.isArray(parsed?.groups) ? parsed.groups : [];
-      return { version: 1, bots, groups };
-    }
+    team = JSON.parse(fs.readFileSync(TEAM_FILE, "utf8").replace(/^\uFEFF/, ""));
   } catch {
-    // fallback to default
+    throw new Error("无法读取机器人团队，请检查 " + TEAM_FILE);
   }
-  const initial = defaultTeam(defaultCwd);
-  writeTeam(initial);
-  return initial;
+  if (
+    ![undefined, 1, 2].includes(team?.version) ||
+    !Array.isArray(team?.bots) || !team.bots.length ||
+    !team.bots.every((b) => typeof b?.id === "string" && b.id && typeof b.name === "string") ||
+    !Array.isArray(team.groups) ||
+    !team.groups.every((g) => typeof g?.id === "string" && Array.isArray(g.memberIds))
+  ) {
+    throw new Error("机器人团队格式异常，已保留原文件，请检查 " + TEAM_FILE);
+  }
+  // Migrate once. Deleting or renaming a team member must survive the next launch.
+  if (team.version !== 2) {
+    if (!team.bots.some((b) => b.id === "deepseek-bot")) team.bots.push(deepSeekBot(defaultCwd));
+    team.version = 2;
+    writeTeam(team);
+  }
+  return team;
 }
 
 function writeTeam(team) {
   ensureBotDirs();
-  const payload = {
-    version: 1,
-    bots: Array.isArray(team?.bots) ? team.bots : [],
-    groups: Array.isArray(team?.groups) ? team.groups : [],
-  };
-  fs.writeFileSync(TEAM_FILE, JSON.stringify(payload, null, 2), "utf8");
-  return payload;
+  const tmp = TEAM_FILE + "." + process.pid + ".tmp";
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(team, null, 2), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, TEAM_FILE);
+  } finally {
+    if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+  }
+  return team;
+}
+
+function groupRoster(team, group) {
+  const eligible = new Set(team.bots.filter((b) => !b.isPrivate).map((b) => b.id));
+  if (!eligible.size) throw new Error("当前没有可加入群聊的团队成员。");
+  const members = Array.isArray(group.memberIds) ? group.memberIds : [];
+  const memberIds = [...new Set(members.filter((id) => eligible.has(id)))];
+  if (!memberIds.length) memberIds.push(team.bots.find((b) => b.isMain && !b.isPrivate)?.id || [...eligible][0]);
+  const adminBotId = memberIds.includes(group.adminBotId) ? group.adminBotId : memberIds[0];
+  const sessionByBot = Object.fromEntries(
+    Object.entries(group.sessionByBot || {}).filter(([id]) => memberIds.includes(id))
+  );
+  return { memberIds, adminBotId, sessionByBot };
+}
+
+function removeFromGroups(team, botId) {
+  team.groups = team.groups.map((group) =>
+    group.memberIds.includes(botId) ? { ...group, ...groupRoster(team, group) } : group
+  );
 }
 
 function saveBot(input, defaultCwd) {
@@ -107,12 +147,7 @@ function saveBot(input, defaultCwd) {
     };
     team.bots[existingIdx] = updated;
     // Private bots cannot stay in groups (DS-Bot privacy contract)
-    if (isPrivate) {
-      team.groups = team.groups.map((g) => ({
-        ...g,
-        memberIds: (g.memberIds || []).filter((mid) => mid !== prev.id),
-      }));
-    }
+    if (isPrivate) removeFromGroups(team, prev.id);
     writeTeam(team);
     return { team, bot: updated };
   }
@@ -149,11 +184,7 @@ function deleteBot(botId, defaultCwd) {
     return { ok: false, error: "Main Omnitrix 不可删除", team };
   }
   team.bots = team.bots.filter((b) => b.id !== botId);
-  team.groups = team.groups.map((g) => ({
-    ...g,
-    memberIds: (g.memberIds || []).filter((id) => id !== botId),
-    adminBotId: g.adminBotId === botId ? team.bots[0]?.id || "chief" : g.adminBotId,
-  }));
+  removeFromGroups(team, botId);
   writeTeam(team);
   return { ok: true, team };
 }
@@ -161,16 +192,6 @@ function deleteBot(botId, defaultCwd) {
 function saveGroup(input, defaultCwd) {
   const team = readTeam(defaultCwd);
   const now = new Date().toISOString();
-  const nonPrivateIds = new Set(team.bots.filter((b) => !b.isPrivate).map((b) => b.id));
-  const cleanMembers = Array.from(
-    new Set((Array.isArray(input?.memberIds) ? input.memberIds : []).filter((id) => nonPrivateIds.has(id)))
-  );
-  const fallbackAdmin = cleanMembers[0] || team.bots.find((b) => b.isMain)?.id || team.bots[0]?.id || "chief";
-  const adminBotId = cleanMembers.includes(input?.adminBotId) ? input.adminBotId : fallbackAdmin;
-  if (!cleanMembers.includes(adminBotId) && nonPrivateIds.has(adminBotId)) {
-    cleanMembers.unshift(adminBotId);
-  }
-
   const existingIdx = input?.id ? team.groups.findIndex((g) => g.id === input.id) : -1;
   if (existingIdx >= 0) {
     const prev = team.groups[existingIdx];
@@ -179,10 +200,12 @@ function saveGroup(input, defaultCwd) {
       ...input,
       id: prev.id,
       name: String(input.name ?? prev.name).trim() || prev.name,
-      adminBotId,
-      memberIds: cleanMembers,
+      ...groupRoster(team, {
+        memberIds: input.memberIds ?? prev.memberIds,
+        adminBotId: input.adminBotId ?? prev.adminBotId,
+        sessionByBot: input.sessionByBot ?? prev.sessionByBot,
+      }),
       todos: Array.isArray(input.todos) ? input.todos : prev.todos || [],
-      sessionByBot: input.sessionByBot || prev.sessionByBot || {},
       updatedAt: now,
     };
     team.groups[existingIdx] = updated;
@@ -194,13 +217,11 @@ function saveGroup(input, defaultCwd) {
     id: uid("grp"),
     name: String(input?.name || "").trim() || "新群聊",
     description: String(input?.description || "").trim(),
-    adminBotId,
-    memberIds: cleanMembers,
+    ...groupRoster(team, input),
     cwd: input?.cwd || defaultCwd || os.homedir(),
     notice: String(input?.notice || "").trim(),
     todos: [],
     goal: null,
-    sessionByBot: {},
     partNumber: 1,
     createdAt: now,
     updatedAt: now,

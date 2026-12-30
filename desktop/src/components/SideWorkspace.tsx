@@ -26,6 +26,7 @@ import { ArchitectureCanvasPane, ContextInspectorPane } from "./PluginRuntimeWid
 import { SideChatPane } from "./SideChatPane";
 import { BuiltInBrowserPane } from "./BuiltInBrowserPane";
 import type { GitWorktreeItem } from "../types";
+import { baseName, normPath, parentPath } from "../projectPath";
 
 function stripAnsi(str: string): string {
   return str
@@ -33,12 +34,6 @@ function stripAnsi(str: string): string {
     .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "");
-}
-
-function baseName(p: string): string {
-  const clean = (p || "").replace(/\/+$/, "");
-  const idx = clean.lastIndexOf("/");
-  return idx >= 0 ? clean.slice(idx + 1) : clean;
 }
 
 const EmbeddedTerminal: React.FC<{ tabId: string; cwd: string }> = ({ tabId, cwd }) => {
@@ -165,11 +160,8 @@ const FileExplorerView: React.FC<{ cwd: string; onOpenFile: (path: string) => vo
     window.stark.readDir(curDir).then(setEntries);
   }, [curDir]);
 
-  const canGoUp = curDir !== "/" && curDir !== cwd;
-  const goUp = () => {
-    const idx = curDir.replace(/\/+$/, "").lastIndexOf("/");
-    if (idx > 0) setCurDir(curDir.slice(0, idx));
-  };
+  const parent = parentPath(curDir);
+  const canGoUp = normPath(curDir) !== normPath(cwd) && parent !== normPath(curDir);
 
   return (
     <div style={{ flex: 1, overflowY: "auto", padding: 12 }}>
@@ -189,7 +181,7 @@ const FileExplorerView: React.FC<{ cwd: string; onOpenFile: (path: string) => vo
           {curDir}
         </span>
         {canGoUp && (
-          <button className="btn-secondary" style={{ padding: "3px 8px", fontSize: 11.5 }} onClick={goUp}>
+          <button className="btn-secondary" style={{ padding: "3px 8px", fontSize: 11.5 }} onClick={() => setCurDir(parent)}>
             上级目录
           </button>
         )}

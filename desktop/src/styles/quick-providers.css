@@ -1,0 +1,136 @@
+.quick-providers {
+  padding: 16px 18px;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  container-type: inline-size;
+}
+
+.quick-providers-heading,
+.quick-providers-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.quick-providers-heading .settings-subhead {
+  margin: 0;
+  font-size: 15px;
+}
+
+.quick-providers-heading span,
+.quick-providers-footer label,
+.quick-provider-row label,
+.quick-provider-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quick-providers-heading span,
+.quick-provider-status {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.quick-providers > p {
+  margin: 5px 0 14px;
+  line-height: 1.5;
+}
+
+.quick-provider-row {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 138px minmax(0, 1fr) 144px;
+  gap: 5px 12px;
+  margin-top: 10px;
+}
+
+.quick-provider-row .text-input {
+  min-width: 0;
+  height: 35px;
+}
+
+.quick-provider-row .text-input[aria-invalid="true"] {
+  border-color: var(--danger-fg);
+}
+
+.quick-provider-status svg:not(.spin) {
+  color: var(--diff-add-fg);
+}
+
+.quick-provider-error {
+  grid-column: 2 / -1;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--danger-fg);
+  overflow-wrap: anywhere;
+}
+
+.quick-providers > .quick-provider-error {
+  margin-top: 10px;
+}
+
+.quick-providers-footer {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.quick-providers .pill-select {
+  background-color: var(--bg-canvas);
+}
+
+#quick-gpt-endpoint {
+  grid-column: 2 / -1;
+  display: grid;
+  gap: 6px;
+  padding: 2px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.quick-gpt-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.quick-gpt-controls .pill-select {
+  font-size: 12px;
+  height: 27px;
+  padding-inline-start: 10px;
+}
+
+.quick-gpt-controls code {
+  color: var(--text-primary);
+  font: 500 12.5px/1.5 "Cascadia Mono", "SF Mono", monospace;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.quick-gpt-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--warn-fg);
+}
+
+@container (max-width: 490px) {
+  .quick-provider-row {
+    grid-template-columns: 1fr auto;
+  }
+  .quick-provider-row .text-input,
+  #quick-gpt-endpoint,
+  .quick-provider-error {
+    grid-column: 1 / -1;
+  }
+  .quick-provider-status {
+    grid-column: 2;
+    grid-row: 1;
+  }
+}

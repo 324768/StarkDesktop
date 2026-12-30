@@ -51,6 +51,7 @@ import { ProfilePage } from "./components/ProfilePage";
 import { StarkBotView } from "./components/StarkBotView";
 import { getChineseEffortLabel } from "./components/PowerSlider";
 import { I18nProvider, resolveLanguageCode, translateRaw } from "./i18n";
+import { baseName, normPath } from "./projectPath";
 import {
   AgentsView,
   AutomationsView,
@@ -75,16 +76,6 @@ import {
 
 function uid(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function normPath(p: string): string {
-  return (p || "").replace(/\/+$/, "");
-}
-
-function baseName(p: string): string {
-  const clean = normPath(p);
-  const idx = clean.lastIndexOf("/");
-  return idx >= 0 ? clean.slice(idx + 1) : clean;
 }
 
 const BOOST_SUFFIX_ON =
@@ -172,8 +163,8 @@ export const App: React.FC = () => {
   });
   const [botModalRequest, setBotModalRequest] = useState<"none" | "new-bot" | "new-group" | "team-memory">("none");
 
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState("account");
+  const [settingsOpen, setSettingsOpen] = useState(() => new URLSearchParams(location.search).get("settings") === "providers");
+  const [settingsSection, setSettingsSection] = useState(settingsOpen ? "providers" : "account");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [activeNav, setActiveNav] = useState<MainNavTab>("chat");
   const [summaryOpen, setSummaryOpen] = useState(false);
@@ -251,6 +242,12 @@ export const App: React.FC = () => {
   const [pendingPermission, setPendingPermission] = useState<PermissionRequest | null>(null);
 
   const [composerText, setComposerText] = useState("");
+  const [sessionStart, setSessionStart] = useState<"idle" | "starting" | "auth">("idle");
+  const openAuthSettings = (section: "providers" | "account") => {
+    setSettingsSection(section);
+    setSettingsOpen(true);
+    setSessionStart("idle");
+  };
   const [models, setModels] = useState<ModelOption[]>([]);
   const [selectedModel, setSelectedModel] = useState("");
   const [reasoningEffort, setReasoningEffort] = useState("high");
@@ -660,7 +657,7 @@ export const App: React.FC = () => {
         window.stark.backendStatus(),
         window.stark.getCachedModels(),
         window.stark.listAutomations(),
-        window.stark.botGetTeam(),
+        window.stark.botGetTeam().catch((err) => { showToast(err.message); return null; }),
         window.stark.botDetectExternal(),
         window.stark.powertoolsGetState().catch(() => null),
       ]);
@@ -706,9 +703,10 @@ export const App: React.FC = () => {
       const projList =
         st.projects && st.projects.length > 0 ? st.projects : [info.defaultRepoRoot];
       const startProject = queryCwd || projList[0];
+      const initialProject = info.platform === "win32" ? startProject : queryCwd || null;
       setActiveProject(startProject);
-      setSelectedProjectForNewChat(queryCwd || null);
-      setActiveCwd(queryCwd || info.starkDir || "");
+      setSelectedProjectForNewChat(initialProject);
+      setActiveCwd(initialProject || info.starkDir || "");
 
       const [auth] = await Promise.all([
         window.stark.authInfo(),
@@ -792,7 +790,7 @@ export const App: React.FC = () => {
       const update = params.update;
       if (!sessionId || !update) return;
       // Ignore notifications belonging to isolated Side Chat sessions
-      if (sideChatSessionIdsRef.current.has(sessionId)) return;
+      if (sessionId.startsWith("dsbot:") || sideChatSessionIdsRef.current.has(sessionId)) return;
 
       const kind = update.sessionUpdate;
       if (kind === "config_option_update" && Array.isArray(update.configOptions)) {
@@ -1356,6 +1354,7 @@ export const App: React.FC = () => {
 
   const handleNewThread = (proj?: string | null) => {
     const target = typeof proj === "string" && proj.trim() ? proj : null;
+    setSessionStart("idle");
     setSettingsOpen(false);
     setActiveNav("chat");
     if (target) {
@@ -1475,6 +1474,7 @@ export const App: React.FC = () => {
     opts?: { attachments?: string[]; planMode?: boolean; goalMode?: boolean },
     directText?: string
   ) => {
+    if (!activeSessionId && sessionStart === "starting") return;
     const rawText = (directText ?? composerText).trim();
     const atts = opts?.attachments || pendingAttachments;
     const quotesToSend = directText ? [] : pendingQuotes;
@@ -1528,13 +1528,8 @@ export const App: React.FC = () => {
       if (attachmentThumbs[p]) msgThumbs[p] = attachmentThumbs[p];
     }
 
-    if (!directText) {
-      setComposerText("");
-      setPendingQuotes([]);
-    }
-    setPendingAttachments([]);
-
     let sessionId = activeSessionId;
+    let startingSession = !sessionId;
     let sessionCwd =
       (!sessionId && selectedProjectForNewChat === null
         ? appInfo?.starkDir || appInfo?.defaultRepoRoot || ""
@@ -1542,6 +1537,7 @@ export const App: React.FC = () => {
 
     try {
       if (!sessionId) {
+        setSessionStart("starting");
         if (desktopState.execMode === "worktree" && gitStatus?.isGitRepo && selectedProjectForNewChat) {
           const slug = rawText.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 20);
           const wt = await window.stark.gitCreateWorktree(sessionCwd, slug || undefined);
@@ -1571,6 +1567,7 @@ export const App: React.FC = () => {
           approvalMode: desktopState.approvalMode,
           rules: memoryChunks.length > 0 ? memoryChunks.join("\n\n") : undefined,
         });
+        if (!created?.sessionId) throw new Error("引擎未返回会话 ID");
         sessionId = created.sessionId;
         ingestSessionMetadata(created);
 
@@ -1612,6 +1609,8 @@ export const App: React.FC = () => {
         activeSessionRef.current = sessionId;
         currentThreadKeyRef.current = sessionId!;
         pushHistory(sessionId);
+        startingSession = false;
+        setSessionStart("idle");
 
         if (selectedModel) {
           window.stark
@@ -1632,6 +1631,13 @@ export const App: React.FC = () => {
             .catch(() => {});
         }
       }
+
+      // Only clear the submitted draft once the session is ready. Keep edits made while waiting.
+      if (!directText) {
+        setComposerText((current) => (current === composerText ? "" : current));
+        setPendingQuotes((current) => current.filter((q) => !quotesToSend.includes(q)));
+      }
+      setPendingAttachments((current) => current.filter((path) => !atts.includes(path)));
 
       const sid = sessionId!;
       if (atts.length > 0) {
@@ -1777,13 +1783,17 @@ export const App: React.FC = () => {
           .catch(() => {});
       }
     } catch (err: any) {
-      const sid = activeSessionRef.current;
+      const sid = sessionId;
       const rawErr = String(err?.message || err || "");
       const cleaned = rawErr.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "").trim();
       const friendlyError = /rate\s*limit|429|too many requests/i.test(cleaned)
         ? "请求频率受限（Rate limited）：当前大模型服务触发了限流，请稍等几秒后重试。"
         : cleaned || rawErr;
-      if (sid) {
+      if (startingSession) {
+        const needsAuth = /authentication required/i.test(friendlyError);
+        setSessionStart(needsAuth ? "auth" : "idle");
+        if (!needsAuth) showToast(`无法创建会话：${friendlyError}`);
+      } else if (sid) {
         setMessagesBySession((prev) => {
           const list = [...(prev[sid] || [])];
           const last = list[list.length - 1];
@@ -1794,7 +1804,7 @@ export const App: React.FC = () => {
         });
       }
     } finally {
-      const sid = activeSessionRef.current;
+      const sid = startingSession ? null : sessionId;
       if (sid) {
         setRunningSessions((prev) => ({ ...prev, [sid]: false }));
         refreshSessionTelemetry(sid);
@@ -2977,6 +2987,7 @@ export const App: React.FC = () => {
             onShowToast={showToast}
           />
         ) : appMode === "bot" ? (
+          <>
           <StarkBotView
             sidebarCollapsed={sidebarCollapsed}
             onExpandSidebar={() => setSidebarCollapsed(false)}
@@ -2994,6 +3005,18 @@ export const App: React.FC = () => {
             backendStatus={backendStatus}
             onShowToast={showToast}
           />
+          {pendingPermission && (
+            <div style={{ position: "absolute", left: "20%", right: "5%", bottom: 18, zIndex: 110 }}>
+              <PermissionBar
+                request={pendingPermission}
+                onRespond={async (rpcId, optionId, cancelled) => {
+                  await window.stark.respondPermission({ rpcId, optionId, cancelled });
+                  setPendingPermission(null);
+                }}
+              />
+            </div>
+          )}
+          </>
         ) : (
         <div
           ref={workspaceSplitRef}
@@ -3377,6 +3400,19 @@ export const App: React.FC = () => {
                   />
                 )}
 
+                {!activeSessionId && sessionStart === "auth" && (
+                  <div role="alert" className="permission-banner">
+                    <div className="permission-header">{tr("请在设置中配置模型提供商或登录账号，然后重新发送。")}</div>
+                    <div className="permission-actions">
+                      <button className="btn-primary" onClick={() => openAuthSettings("providers")}>
+                        {tr("模型提供商与网关")}
+                      </button>
+                      <button className="btn-secondary" onClick={() => openAuthSettings("account")}>
+                        {tr("登录账号")}
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <Composer
                   isNewChat={!activeSessionId}
                   appMode={appMode}
@@ -3450,7 +3486,11 @@ export const App: React.FC = () => {
                     updateState({ followUpMode: "steer" });
                     showToast(tr("已关闭排队，后续消息将直接引导当前运行"));
                   }}
-                  disabled={!backendStatus?.running}
+                  disabled={!backendStatus?.running || (!activeSessionId && sessionStart === "starting")}
+                  onConfigureModels={() => {
+                    setSettingsSection("providers");
+                    setSettingsOpen(true);
+                  }}
                   models={models}
                   selectedModel={selectedModel}
                   onSelectModel={async (mId) => {

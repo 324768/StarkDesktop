@@ -9,6 +9,7 @@ const {
   Menu,
   nativeImage,
   nativeTheme,
+  net,
   Notification,
   safeStorage,
   screen,
@@ -21,14 +22,48 @@ const fs = require("fs");
 const http = require("http");
 const os = require("os");
 const path = require("path");
-const { AcpBridge, detectSystemProxyEnv } = require("./acp-bridge.cjs");
+const { once } = require("events");
+const DESKTOP_ROOT = path.resolve(__dirname, "..");
+const REPO_ROOT = path.resolve(DESKTOP_ROOT, "..");
+const windows = new Set();
+
+// Set up the development profile before importing services that cache os.homedir().
+// Keep both plugin sync and Chromium data outside the checkout and the user's Grok home.
+if (process.platform === "win32" && !app.isPackaged) {
+  const devHome = path.resolve(process.env.STARK_DEV_HOME || REPO_ROOT + "-Data");
+  const userData = path.join(devHome, "Electron");
+  fs.mkdirSync(userData, { recursive: true });
+  // Git for Windows uses HOME for its global settings. Node on Windows reads USERPROFILE.
+  process.env.HOME ||= os.homedir();
+  process.env.USERPROFILE = devHome;
+  process.env.GROK_HOME = path.join(devHome, ".grok");
+  if (os.homedir() !== devHome) throw new Error("Cannot isolate the Windows development profile");
+  app.setPath("userData", userData);
+  app.setPath("sessionData", userData);
+  app.setAppUserModelId("StarkDesktop.Windows.Dev");
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+    return;
+  }
+  app.on("second-instance", () => {
+    const win = [...windows].find((w) => !w.isDestroyed());
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
+}
+
+const { AcpBridge, detectSystemProxyEnv, resolveBackendBinary } = require("./acp-bridge.cjs");
 const gitService = require("./git-service.cjs");
 const { TerminalService } = require("./terminal-service.cjs");
 const providerService = require("./provider-service.cjs");
+const quick = require("./quick-providers.cjs");
 const { ProviderHeaderProxy } = require("./provider-header-proxy.cjs");
 const usageQuotaService = require("./usage-quota-service.cjs");
 const powertoolsService = require("./powertools-service.cjs");
 const botService = require("./bot-service.cjs");
+const { DeepSeekBot, isBotSession } = require("./deepseek-bot.cjs");
 const pluginService = require("./plugin-service.cjs");
 const companionService = require("./companion-service.cjs");
 const settingsExtraService = require("./settings-extra-service.cjs");
@@ -36,8 +71,6 @@ const freefallService = require("./freefall-service.cjs");
 const { BrowserBridge } = require("./browser-bridge.cjs");
 const { buildStarkSystemPrompt } = require("./stark-system-prompt.cjs");
 
-const DESKTOP_ROOT = path.resolve(__dirname, "..");
-const REPO_ROOT = path.resolve(DESKTOP_ROOT, "..");
 const GROK_DIR = path.join(os.homedir(), ".grok");
 const STATE_DIR = path.join(os.homedir(), ".stark");
 const STATE_FILE = path.join(STATE_DIR, "desktop-state.json");
@@ -52,7 +85,6 @@ const BROWSER_VAULT_FILE = path.join(STATE_DIR, "browser-vault.json");
 const COMPANY_NAME =
   "Shenzhen Doraemon's Pocket Artificial Intelligence Basic Technology Research Co., Ltd.";
 
-const windows = new Set();
 let miniCompanionWin = null;
 let skydiveOverlayWin = null;
 let freediveBridgeServer = null;
@@ -71,6 +103,12 @@ let bridge = null;
 const terminalService = new TerminalService();
 const browserBridge = new BrowserBridge();
 const providerHeaderProxy = new ProviderHeaderProxy();
+const deepSeekBot = new DeepSeekBot({
+  root: REPO_ROOT,
+  home: path.join(STATE_DIR, "deepseek-agent"),
+  storage: safeStorage,
+  broadcast,
+});
 
 function isLocalBuiltStarkBackend() {
   const bin = resolveBackendBinary(REPO_ROOT);
@@ -82,17 +120,18 @@ function isLocalBuiltStarkBackend() {
 }
 
 function syncProviderHeaderProxyRoutes(store) {
+  deepSeekBot.shutdown();
   const activeStore = store || providerService.readProvidersStore();
-  if (isLocalBuiltStarkBackend()) {
-    // Scheme B: Rust backend natively emits S.T.A.R.K. headers and omits x-grok-* on custom gateways
-    providerService.setBaseUrlRewriter(null);
-    providerService.syncProvidersToGrokConfig(activeStore);
-    return;
-  }
-  providerHeaderProxy.setRoutes(providerService.buildProviderRouteMap(activeStore));
+  const nativeBackend = isLocalBuiltStarkBackend();
+  const sealed = new Set(activeStore.providers.filter(p => p.quickId).map(p => p.id));
+  providerHeaderProxy.setRoutes(
+    providerService.buildProviderRouteMap(activeStore),
+    quick.makeAuthorization(activeStore, safeStorage)
+  );
   if (providerHeaderProxy.port) {
     providerService.setBaseUrlRewriter(
-      (pKey, realBaseUrl) => providerHeaderProxy.getProxyBaseUrl(pKey) || realBaseUrl
+      (pKey, realBaseUrl) => nativeBackend && !sealed.has(pKey)
+        ? realBaseUrl : providerHeaderProxy.getProxyBaseUrl(pKey) || realBaseUrl
     );
   }
   providerService.syncProvidersToGrokConfig(activeStore);
@@ -2452,12 +2491,12 @@ function registerIpc() {
       rustrover: "RustRover",
       idea: "IntelliJ IDEA",
     };
-    if (appMap[appName]) {
+    if (process.platform === "darwin" && appMap[appName]) {
       spawn("open", ["-a", appMap[appName], targetPath], { detached: true });
       return { ok: true };
     }
-    await shell.openPath(targetPath);
-    return { ok: true };
+    const error = await shell.openPath(targetPath);
+    return error ? { ok: false, error } : { ok: true };
   });
 
   ipcMain.handle("shell:open-external", (_, url) => shell.openExternal(url));
@@ -2606,7 +2645,48 @@ function registerIpc() {
   });
 
   // --- Model Providers & Gateways (syncs ~/.stark/providers.json + ~/.grok/config.toml) ---
-  ipcMain.handle("providers:list", () => providerService.readProvidersStore());
+  ipcMain.handle("providers:list", () => quick.publicStore(providerService.readProvidersStore()));
+
+  const quickEndpoint = () => quick.readOpenAIEndpoint(path.join(STATE_DIR, "quick-gateways.json"));
+  ipcMain.handle("providers:quick-openai-endpoint", () => quickEndpoint());
+  // Plain HTTP is only permitted for explicitly configured LAN addresses.
+  const fetchCatalog = (url, options) =>
+    url.startsWith("http://") ? globalThis.fetch(url, options) : net.fetch(url, options);
+  ipcMain.handle("providers:quick-test", (_, id) =>
+    quick.testQuickProvider(providerService.readProvidersStore(), id, safeStorage, fetchCatalog)
+  );
+
+  let configuring = false;
+  ipcMain.handle("providers:quick-configure", async (_, input) => {
+    if (configuring) throw new Error("正在验证密钥，请稍候。");
+    if (!providerHeaderProxy.port) throw new Error("本地模型代理未启动，请重启应用。");
+    configuring = true;
+    try {
+      const prepared = await quick.prepareQuickProviders(
+        input || {}, safeStorage, fetchCatalog, input?.keys?.openai ? quickEndpoint() : undefined
+      );
+      const previous = providerService.readProvidersStore(true);
+      const { results, changed, store } = quick.mergeQuickProviders(previous, prepared, input?.preferred);
+      let restartError;
+      if (changed) {
+        try {
+          syncProviderHeaderProxyRoutes(store);
+          providerService.writeProvidersStore(store);
+        } catch {
+          syncProviderHeaderProxyRoutes(previous);
+          throw new Error("配置写入失败，请检查数据目录权限和磁盘空间。");
+        }
+        try {
+          await bridge.restart();
+        } catch {
+          restartError = "密钥已保存，引擎重启失败。请重新打开应用后再试。";
+        }
+      }
+      return { results, store: quick.publicStore(store), models: readCachedModels(), restartError };
+    } finally {
+      configuring = false;
+    }
+  });
 
   ipcMain.handle("providers:save", async (_, input) => {
     const { store, provider } = providerService.saveProvider(input || {});
@@ -2616,7 +2696,7 @@ function registerIpc() {
     } catch {
       // backend status broadcast handles offline state
     }
-    return { store, provider, models: readCachedModels() };
+    return { store: quick.publicStore(store), provider, models: readCachedModels() };
   });
 
   ipcMain.handle("providers:delete", async (_, id) => {
@@ -2627,7 +2707,7 @@ function registerIpc() {
     } catch {
       // ignore
     }
-    return { store, models: readCachedModels() };
+    return { store: quick.publicStore(store), models: readCachedModels() };
   });
 
   ipcMain.handle("providers:set-active", async (_, id) => {
@@ -2638,7 +2718,7 @@ function registerIpc() {
     } catch {
       // ignore
     }
-    return { store, models: readCachedModels() };
+    return { store: quick.publicStore(store), models: readCachedModels() };
   });
 
   ipcMain.handle("providers:test", (_, input) =>
@@ -2651,7 +2731,7 @@ function registerIpc() {
   );
   ipcMain.handle("usage:save-quota-config", (_, providerId, quotaConfig) => {
     const updated = usageQuotaService.saveProviderQuotaConfig(providerId, quotaConfig);
-    return { ok: true, provider: updated };
+    return { ok: true, provider: quick.publicProvider(updated) };
   });
   ipcMain.handle("usage:stats", (_, range) =>
     usageQuotaService.collectUsageStatistics(range || "30d")
@@ -2794,9 +2874,13 @@ function registerIpc() {
 
   ipcMain.handle("acp:auth-logout", () => bridge.request("_x.ai/auth/logout", {}));
 
-  ipcMain.handle("acp:auth-start-oauth", () => {
+  ipcMain.handle("acp:auth-start-oauth", async () => {
     const env = detectSystemProxyEnv();
-    spawn(bridge.binaryPath, ["login"], { cwd: REPO_ROOT, env, detached: true, stdio: "ignore" });
+    const login = spawn(bridge.binaryPath, ["login"], {
+      cwd: REPO_ROOT, env, detached: true, stdio: "ignore", windowsHide: true,
+    });
+    await once(login, "spawn");
+    login.unref();
     return { started: true };
   });
 
@@ -2834,11 +2918,17 @@ function registerIpc() {
   });
 
   ipcMain.handle("acp:new-session", async (_, opts = {}) => {
+    if (opts.deepSeekBot) return deepSeekBot.start(opts);
     const st = readDesktopState();
     const meta = buildAcpSessionMeta(st, {
       approvalMode: opts.approvalMode,
       rules: opts.rules,
     });
+    const store = providerService.readProvidersStore();
+    const active = store.providers.find((p) => p.quickId && p.id === store.activeProviderId);
+    if (active?.models?.length) {
+      meta.modelId = providerService.makeCatalogKey(active.id, active.models[0]);
+    }
     const sessionCwd = opts.cwd || REPO_ROOT;
     const res = await bridge.request("session/new", {
       cwd: sessionCwd,
@@ -2912,6 +3002,7 @@ function registerIpc() {
   });
 
   ipcMain.handle("acp:send-prompt", async (_, opts = {}) => {
+    if (opts.deepSeekBot || isBotSession(opts.sessionId)) return deepSeekBot.send(opts);
     const sid = opts.sessionId;
     await ensureAcpSessionLoaded(sid);
     try {
@@ -2941,6 +3032,10 @@ function registerIpc() {
   });
 
   ipcMain.handle("acp:cancel-session", async (_, sessionId) => {
+    if (isBotSession(sessionId)) {
+      await deepSeekBot.cancel(sessionId);
+      return { ok: true };
+    }
     await bridge.notify("session/cancel", { sessionId });
     return { ok: true };
   });
@@ -2982,6 +3077,7 @@ function registerIpc() {
   });
 
   ipcMain.handle("acp:respond-permission", (_, opts = {}) => {
+    if (opts.rpcId < 0) return { ok: deepSeekBot.respond(opts) };
     bridge.respondPermission(opts.rpcId, opts.optionId, opts.cancelled);
     return { ok: true };
   });
@@ -3794,6 +3890,7 @@ function registerIpc() {
 
   // --- Freedive (Powered by open-source walidboulanouar/freefall + Auto-Updater + Floating Overlay) ---
   function getFreedivePermissions() {
+    if (process.platform === "win32") return undefined;
     if (process.platform !== "darwin") {
       return { screen: true, accessibility: true, microphone: true };
     }
@@ -3879,6 +3976,9 @@ function registerIpc() {
     const res = freefallService.runTask({
       text,
       skydiveCfg: st.skydive || {},
+      providerProxy: providerHeaderProxy,
+      deepSeekBot,
+      computerUse: st.computerUse,
       providerStore,
       onEvent: (ev) => {
         broadcast("skydive:task-event", ev);
@@ -4255,7 +4355,7 @@ function registerIpc() {
   global.__runSkydiveAutoUpdateCheck = runSkydiveAutoUpdateCheck;
 
   // Pre-start the Freedive localhost bridge so Freedive.app can connect immediately even if launched from Dock
-  ensureFreediveBridgeStarted().catch(() => {});
+  if (process.platform === "darwin") ensureFreediveBridgeStarted().catch(() => {});
 
   ipcMain.handle("skydive:status", () => ({
     active: isFreediveActive(),
@@ -4403,6 +4503,7 @@ function registerIpc() {
     }
   });
   ipcMain.handle("skydive:open-freefall-app", async () => {
+    if (process.platform === "win32") return openSkydiveOverlay();
     const st = freefallService.getStatus();
     if (!st.installed || !st.appPath) return { ok: false, error: "尚未安装 Freefall.app" };
     await shell.openPath(st.appPath);
@@ -4431,12 +4532,9 @@ app.whenReady().then(async () => {
     // ignore startup sync error
   }
 
-  // Scheme B: locally built Rust xai-grok-pager natively emits S.T.A.R.K. headers;
-  // only boot Scheme A local header-rewriting proxy when falling back to an external binary.
+  // Quick providers and Freedive also use this route with a locally built agent.
   try {
-    if (!isLocalBuiltStarkBackend()) {
-      await providerHeaderProxy.start();
-    }
+    await providerHeaderProxy.start();
     syncProviderHeaderProxyRoutes();
   } catch (err) {
     console.error("[provider-header-proxy] failed to start:", err?.message || err);
@@ -4494,7 +4592,7 @@ app.whenReady().then(async () => {
   registerIpc();
   const bootState = readDesktopState();
   browserBridge.applySettings(bootState.browserSettings || {});
-  createWindow();
+  createWindow(process.argv.includes("--configure-models") ? { settings: "providers" } : {});
   syncGlobalVoiceShortcuts(bootState.voice);
   if (typeof global.__syncMiniCompanionShortcut === "function") {
     global.__syncMiniCompanionShortcut(bootState.companion);
@@ -4502,7 +4600,7 @@ app.whenReady().then(async () => {
   if (typeof global.__syncSkydiveShortcut === "function") {
     global.__syncSkydiveShortcut(bootState.skydive);
   }
-  if (typeof global.__runSkydiveAutoUpdateCheck === "function") {
+  if (process.platform === "darwin" && typeof global.__runSkydiveAutoUpdateCheck === "function") {
     setTimeout(() => global.__runSkydiveAutoUpdateCheck(), 12000);
     skydiveAutoUpdateTimer = setInterval(() => global.__runSkydiveAutoUpdateCheck(), 6 * 60 * 60 * 1000);
   }
@@ -4562,6 +4660,7 @@ app.on("before-quit", () => {
     // ignore shutdown restore error
   }
   providerHeaderProxy.stop();
+  deepSeekBot.shutdown();
   browserBridge.stop();
   terminalService.killAll();
   if (bridge) bridge.shutdown();

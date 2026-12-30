@@ -74,6 +74,7 @@ import {
 import { CompanionEggIcon } from "./CompanionSprite";
 import { SkydiveLaunchIcon } from "./SkydiveIcon";
 import { useI18n } from "../i18n";
+import { baseName, normPath } from "../projectPath";
 
 const ALL_CUSTOMIZABLE_TABS: CustomizableNavTab[] = [
   "automations",
@@ -86,12 +87,6 @@ const ALL_CUSTOMIZABLE_TABS: CustomizableNavTab[] = [
 ];
 
 const DEFAULT_SIDEBAR_VISIBLE: CustomizableNavTab[] = ["library", "review", "plugins"];
-
-function baseName(p: string): string {
-  const clean = (p || "").replace(/\/+$/, "");
-  const idx = clean.lastIndexOf("/");
-  return idx >= 0 ? clean.slice(idx + 1) : clean;
-}
 
 function shortenHome(p: string): string {
   return (p || "").replace(/^\/Users\/[^/]+/, "~");
@@ -628,8 +623,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const activeProjectMenuThreads = projectMenu
     ? visibleThreads.filter(
         (t) =>
-          t.projectRoot.replace(/\/+$/, "") === projectMenu.proj.replace(/\/+$/, "") ||
-          t.cwd.replace(/\/+$/, "") === projectMenu.proj.replace(/\/+$/, "")
+          normPath(t.projectRoot) === normPath(projectMenu.proj) ||
+          normPath(t.cwd) === normPath(projectMenu.proj)
       )
     : [];
 
@@ -1150,11 +1145,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {projectsSectionOpen &&
           sortedProjects.map((proj) => {
-            const cleanProj = proj.replace(/\/+$/, "");
+            const cleanProj = normPath(proj);
             const projThreads = visibleThreads.filter(
-              (t) =>
-                t.projectRoot.replace(/\/+$/, "") === cleanProj ||
-                t.cwd.replace(/\/+$/, "") === cleanProj
+              (t) => normPath(t.projectRoot) === cleanProj || normPath(t.cwd) === cleanProj
             );
             const expanded = isExpanded(proj);
             const hasUnread = projThreads.some((t) => t.unread);
@@ -1437,8 +1430,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {threadCtxMenu.subMenu === "project" && (
                 <div className="thread-ctx-submenu">
                   {projects.map((p) => {
-                    const isCur =
-                      threadCtxMenu.thread.projectRoot.replace(/\/+$/, "") === p.replace(/\/+$/, "");
+                    const isCur = normPath(threadCtxMenu.thread.projectRoot) === normPath(p);
                     return (
                       <button
                         key={p}

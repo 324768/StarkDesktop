@@ -6,6 +6,7 @@ import {
   Cloud,
   Cpu,
   Eye,
+  KeyRound,
   Loader2,
   MoreHorizontal,
   RefreshCw,
@@ -24,6 +25,7 @@ import type {
   ProviderTestResult,
 } from "../types";
 import { StarkIcon } from "./StarkLogo";
+import { focusQuickProvider, QuickProviders } from "./QuickProviders";
 import { useI18n } from "../i18n";
 
 interface ProvidersSectionProps {
@@ -184,12 +186,13 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
   onModelsUpdated,
   onSelectModelAndBack,
 }) => {
-  const { t, resolvedLang } = useI18n();
+  const { t } = useI18n();
   const [store, setStore] = useState<ProvidersStore>({
     activeProviderId: "builtin-xai",
     providers: [],
   });
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [quickSaving, setQuickSaving] = useState(false);
   const [rowMenuId, setRowMenuId] = useState<string | null>(null);
   const [statusById, setStatusById] = useState<
     Record<string, { state: "checking" | "ok" | "error"; detail?: string }>
@@ -299,6 +302,10 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
 
   const openEditModal = (p: CustomModelProvider) => {
     setRowMenuId(null);
+    if (p.quickId) {
+      focusQuickProvider(p.quickId);
+      return;
+    }
     setEditingId(p.id);
     setFormKind(p.kind || "custom");
     setFormName(p.name);
@@ -317,13 +324,18 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
   const handleTestRow = async (p: CustomModelProvider) => {
     setRowMenuId(null);
     setStatusById((prev) => ({ ...prev, [p.id]: { state: "checking" } }));
-    const res = await window.stark.testProvider({
-      baseUrl: p.baseUrl,
-      apiBackend: p.apiBackend,
-      authMode: p.authMode,
-      apiKey: p.apiKey,
-      envKey: p.envKey,
-    });
+    const test = p.quickId
+      ? window.stark.testQuickProvider(p.quickId)
+      : window.stark.testProvider({
+          baseUrl: p.baseUrl,
+          apiBackend: p.apiBackend,
+          authMode: p.authMode,
+          apiKey: p.apiKey,
+          envKey: p.envKey,
+        });
+    const res = await test.catch((): ProviderTestResult => ({
+      ok: false, models: [], error: t("无法完成连接测试，请稍后重试。"),
+    }));
     if (res.ok) {
       setStatusById((prev) => ({
         ...prev,
@@ -401,6 +413,11 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
         setAsActive: formSetActive,
       });
       setStore(res.store);
+      setStatusById((prev) => {
+        const next = { ...prev };
+        delete next[res.provider.id];
+        return next;
+      });
       const preferred = formSetActive
         ? res.models.find((m) => m.providerId === res.provider.id)?.modelId
         : undefined;
@@ -423,6 +440,7 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
     setStore(res.store);
     const preferred = res.models.find((m) => m.providerId === id)?.modelId || res.models[0]?.modelId;
     onModelsUpdated(res.models, preferred);
+    return res.models;
   };
 
   const handleDelete = async (p: CustomModelProvider) => {
@@ -438,13 +456,32 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
     <>
       <h1 className="settings-page-title">{t("模型提供商与网关")}</h1>
       <p className="settings-page-subtitle">
-        {t("将 S.T.A.R.K. 连接到 DeepSeek、OpenAI 兼容网关、Anthropic 或本地推理服务，配置会实时写入")}{" "}
-        <code>~/.grok/config.toml</code>
-        {resolvedLang.startsWith("zh") ? "。" : "."}
+        {t("选择提供商下的模型即可切换并返回聊天。自定义网关和本地服务可通过「添加」配置。")}
       </p>
 
+      <QuickProviders
+        store={store}
+        saving={quickSaving}
+        onSavingChange={setQuickSaving}
+        onConfigured={({ store: updated, models: available, results }) => {
+          setStore(updated);
+          if (!results.some((result) => result.ok)) return;
+          setStatusById((prev) => {
+            const next = { ...prev };
+            for (const provider of updated.providers) {
+              if (provider.quickId && results.some((r) => r.ok && r.id === provider.quickId)) {
+                next[provider.id] = { state: "ok", detail: t("已获取模型列表") };
+              }
+            }
+            return next;
+          });
+          const activeModel = available.find((m) => m.providerId === updated.activeProviderId);
+          onModelsUpdated(available, activeModel?.modelId || available[0]?.modelId);
+        }}
+      />
+
       {/* Header + 添加 Dropdown (Screenshots 3 & 4) */}
-      <div className="providers-section-head" ref={addMenuRef}>
+      <div className="providers-section-head" ref={addMenuRef} inert={quickSaving}>
         <div className="settings-subhead" style={{ margin: 0 }}>
           {t("提供商与网关")}
         </div>
@@ -514,8 +551,7 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
       </div>
 
       {/* Providers List (Screenshots 3 & 6) */}
-      <div>
-        {/* Built-in Provider Row — ONLY shows "已连接" when active (Image 2 1:1) */}
+      <div inert={quickSaving}>
         <div className="provider-row">
           <div className="provider-row-left">
             <div className="provider-icon-box">
@@ -524,6 +560,7 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
             <div style={{ minWidth: 0 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <span className="settings-row-label">S.T.A.R.K. / xAI</span>
+                {store.activeProviderId === "builtin-xai" && <span className="provider-active-tag">{t("当前")}</span>}
               </div>
               <div className="settings-row-desc">{t("内置提供商")}</div>
               {store.activeProviderId === "builtin-xai" && builtinModels.length > 0 && (
@@ -546,21 +583,23 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
           </div>
 
           <div className="provider-row-right" ref={rowMenuId === "builtin-xai" ? rowMenuRef : undefined}>
-            {store.activeProviderId === "builtin-xai" && (
+            {store.activeProviderId === "builtin-xai" && backendStatus?.running === false && (
               <span className="provider-status-pill">
-                <span className={`status-dot ${backendStatus?.running ? "online" : "offline"}`} />
-                <span>{backendStatus?.running ? t("已连接") : t("未连接")}</span>
+                <span className="status-dot offline" />
+                <span>{t("引擎离线")}</span>
               </span>
             )}
 
-            <button
-              className="icon-btn"
-              style={{ width: 28, height: 28 }}
-              onClick={() => setRowMenuId((cur) => (cur === "builtin-xai" ? null : "builtin-xai"))}
-              title={t("操作")}
-            >
-              <MoreHorizontal size={15} />
-            </button>
+            {store.activeProviderId !== "builtin-xai" && (
+              <button
+                className="icon-btn"
+                style={{ width: 28, height: 28 }}
+                onClick={() => setRowMenuId((cur) => (cur === "builtin-xai" ? null : "builtin-xai"))}
+                title={t("操作")}
+              >
+                <MoreHorizontal size={15} />
+              </button>
+            )}
 
             {rowMenuId === "builtin-xai" && (
               <div className="popover-menu" style={{ right: 0, top: "calc(100% + 6px)", width: 172 }}>
@@ -593,6 +632,7 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
                 <div style={{ minWidth: 0 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <span className="settings-row-label">{p.name}</span>
+                    {isActive && <span className="provider-active-tag">{t("当前")}</span>}
                   </div>
                   <div
                     className="settings-row-desc"
@@ -607,9 +647,6 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
                   {p.models.length > 0 && (
                     <div className="provider-model-chips">
                       {p.models.map((mId) => {
-                        const catalogMatch = models.find(
-                          (m) => m.providerId === p.id && m.modelId.endsWith(mId)
-                        );
                         return (
                           <button
                             key={mId}
@@ -618,9 +655,10 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
                             style={{ cursor: "pointer" }}
                             title={t("点击切换到此模型并开始使用")}
                             onClick={async () => {
-                              if (!isActive) {
-                                await handleSetActive(p.id, p.name);
-                              }
+                              const available = isActive ? models : await handleSetActive(p.id, p.name);
+                              const catalogMatch = available.find((m) =>
+                                m.providerId === p.id && (m.modelId === mId || m.modelId === `${p.id}/${mId}`)
+                              );
                               onSelectModelAndBack?.(catalogMatch?.modelId || `${p.id}/${mId}`);
                             }}
                           >
@@ -640,19 +678,13 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
                     <span>{t("正在检查...")}</span>
                   </span>
                 )}
-                {st?.state !== "checking" && isActive && (
-                  <span
-                    className="provider-status-pill"
-                    title={st?.detail}
-                    style={st?.state === "error" ? { color: "var(--danger-fg)" } : undefined}
-                  >
-                    <span
-                      className={`status-dot ${st?.state === "error" ? "offline" : "online"}`}
-                    />
-                    <span>{st?.state === "error" ? t("连接失败") : t("已连接")}</span>
+                {st?.state === "ok" && (
+                  <span className="provider-status-pill" title={st.detail}>
+                    <span className="status-dot online" />
+                    <span>{t("验证通过")}</span>
                   </span>
                 )}
-                {st?.state === "error" && !isActive && (
+                {st?.state === "error" && (
                   <span className="provider-status-pill" title={st.detail} style={{ color: "var(--danger-fg)" }}>
                     <span className="status-dot offline" />
                     <span>{t("连接失败")}</span>
@@ -670,7 +702,7 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
 
                 {rowMenuId === p.id && (
                   <div className="popover-menu" style={{ right: 0, top: "calc(100% + 6px)", width: 176 }}>
-                    <button className="menu-item" onClick={() => handleTestRow(p)}>
+                    <button className="menu-item" disabled={st?.state === "checking"} onClick={() => handleTestRow(p)}>
                       <span className="menu-item-left">
                         <RefreshCw size={14} />
                         <span>{t("测试连接")}</span>
@@ -686,8 +718,8 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
                     )}
                     <button className="menu-item" onClick={() => openEditModal(p)}>
                       <span className="menu-item-left">
-                        <Eye size={14} />
-                        <span>{t("查看与编辑配置")}</span>
+                        {p.quickId ? <KeyRound size={14} /> : <Eye size={14} />}
+                        <span>{p.quickId ? t("更新密钥") : t("查看与编辑配置")}</span>
                       </span>
                     </button>
                     <div className="menu-divider" />

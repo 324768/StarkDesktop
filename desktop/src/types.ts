@@ -467,6 +467,7 @@ export interface WorktreeSettingsConfig {
 }
 
 export interface SkydiveConfig {
+  windowsProvider?: "active" | "deepseek";
   hotkey: string;
   modelSpeed: "default" | "fast" | "accurate";
   mouseSpeed: "default" | "slow" | "fast" | "instant";
@@ -850,8 +851,11 @@ export interface UsageStatsResponse {
   generatedAt: number;
 }
 
+export type QuickProviderId = "deepseek" | "openai" | "gemini";
+
 export interface CustomModelProvider {
   id: string;
+  quickId?: QuickProviderId;
   name: string;
   kind: ModelProviderKind;
   baseUrl: string;
@@ -1407,6 +1411,22 @@ declare global {
       worktreePickRoot: () => Promise<string | null>;
 
       listProviders: () => Promise<ProvidersStore>;
+      getQuickOpenAIEndpoint: () => Promise<{
+        baseUrl: string;
+        apiBackend: "chat_completions" | "responses";
+      }>;
+      quickConfigureProviders: (input: {
+        keys: Partial<Record<QuickProviderId, string>>;
+        preferred?: QuickProviderId;
+        openaiBaseUrl?: string;
+        openaiBackend?: "chat_completions" | "responses";
+      }) => Promise<{
+        results: Array<ProviderTestResult & { id: QuickProviderId }>;
+        store: ProvidersStore;
+        models: ModelOption[];
+        restartError?: string;
+      }>;
+      testQuickProvider: (id: QuickProviderId) => Promise<ProviderTestResult>;
       saveProvider: (
         input: Partial<CustomModelProvider> & {
           name: string;
@@ -1472,9 +1492,9 @@ declare global {
       deleteSession: (sessionId: string) => Promise<{ ok: boolean; error?: string }>;
       getSessionInfo: (sessionId: string) => Promise<any>;
       getSessionUsage: (sessionId: string) => Promise<any>;
-      newSession: (opts: { cwd: string; approvalMode?: ApprovalMode; rules?: string }) => Promise<any>;
+      newSession: (opts: { cwd: string; approvalMode?: ApprovalMode; rules?: string; deepSeekBot?: boolean }) => Promise<any>;
       loadSession: (opts: { sessionId: string; cwd: string }) => Promise<any>;
-      sendPrompt: (opts: { sessionId: string; text: string }) => Promise<any>;
+      sendPrompt: (opts: { sessionId: string; text: string; deepSeekBot?: boolean; cwd?: string; rules?: string }) => Promise<any>;
       cancelSession: (sessionId: string) => Promise<{ ok: boolean }>;
       setConfigOption: (opts: { sessionId: string; configId: string; value: any }) => Promise<any>;
       respondPermission: (opts: { rpcId: number; optionId?: string; cancelled?: boolean }) => Promise<{ ok: boolean }>;

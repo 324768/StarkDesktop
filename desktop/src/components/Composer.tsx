@@ -41,6 +41,7 @@ import { PowerSlider } from "./PowerSlider";
 import { ComposerGitBranchBar, ComposerTelemetryPill } from "./PowertoolsRuntime";
 import { applyVoiceDictionary, normalizeVoiceConfig } from "../voice/voiceUtils";
 import { getLanguageMeta, useI18n } from "../i18n";
+import { baseName } from "../projectPath";
 
 interface ComposerProps {
   isNewChat: boolean;
@@ -62,6 +63,7 @@ interface ComposerProps {
   disabled: boolean;
   models: ModelOption[];
   selectedModel: string;
+  onConfigureModels?: () => void;
   onSelectModel: (modelId: string) => void;
   reasoningEffort: string;
   onSelectReasoning: (effortValue: string, label: string) => void;
@@ -98,12 +100,6 @@ interface ComposerProps {
   sessionUsage?: any;
   onBranchSwitched?: () => void;
   onShowToast?: (msg: string) => void;
-}
-
-function baseName(p: string): string {
-  const clean = (p || "").replace(/\/+$/, "");
-  const idx = clean.lastIndexOf("/");
-  return idx >= 0 ? clean.slice(idx + 1) : clean;
 }
 
 function formatK(n: number): string {
@@ -178,6 +174,7 @@ export const Composer: React.FC<ComposerProps> = ({
   disabled,
   models,
   selectedModel,
+  onConfigureModels,
   onSelectModel,
   reasoningEffort,
   onSelectReasoning,
@@ -1328,7 +1325,11 @@ export const Composer: React.FC<ComposerProps> = ({
               )}
 
               {/* Authentic Codex Power Slider */}
-              <PowerSlider
+              {!models.length && onConfigureModels ? (
+                <button type="button" className="btn-secondary" onClick={onConfigureModels}>
+                  {t("配置模型")}
+                </button>
+              ) : <PowerSlider
                 models={models}
                 selectedModel={selectedModel}
                 onSelectModel={onSelectModel}
@@ -1337,7 +1338,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 subagentBoost={subagentBoost}
                 onToggleSubagentBoost={onToggleSubagentBoost}
                 disabled={disabled}
-              />
+              />}
 
               <button
                 className="icon-btn"

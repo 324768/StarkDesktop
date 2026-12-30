@@ -3382,6 +3382,74 @@ body.mini-companion-body #root {
   flex-shrink: 0;
 }
 
+.skydive-overlay-viewport.skydive-windows {
+  cursor: default;
+}
+
+.skydive-windows .skydive-overlay-pill,
+.skydive-windows .skydive-overlay-install-card {
+  width: 100%;
+  max-width: none;
+}
+
+.skydive-windows .skydive-overlay-pill {
+  flex: none;
+  padding: 5px 10px;
+}
+
+.skydive-windows .drag-region {
+  display: flex;
+  cursor: grab;
+}
+
+.skydive-windows .skydive-overlay-input,
+.skydive-windows-progress {
+  flex: 1;
+  min-width: 0;
+}
+
+.skydive-windows-progress {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.skydive-windows .skydive-overlay-install-card {
+  min-height: 0;
+  padding: 10px 12px;
+  align-items: flex-start;
+  color: var(--text-primary);
+}
+
+.skydive-windows .skydive-overlay-install-card.error {
+  color: var(--danger-fg);
+}
+
+.skydive-windows .skydive-overlay-install-card.warn {
+  flex-direction: column;
+}
+
+.skydive-windows-message {
+  flex: 1 1 auto;
+  align-self: stretch;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.55;
+  user-select: text;
+}
+
+.skydive-windows-actions {
+  display: flex;
+  flex: none;
+  align-self: flex-end;
+  gap: 8px;
+}
+
 .voice-settings-root {
   padding-bottom: 32px;
 }

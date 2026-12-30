@@ -1127,7 +1127,7 @@ function clearTaskMemory() {
   return { ok: true, cleared };
 }
 
-module.exports = {
+module.exports = process.platform === "win32" ? require("./freedive-engine.cjs").createWindowsEngine() : {
   REPO,
   REPO_URL,
   getStatus,

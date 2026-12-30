@@ -1,6 +1,28 @@
-const { spawn } = require("child_process");
+const { execFile, spawn } = require("child_process");
 const EventEmitter = require("events");
+const path = require("path");
 const { detectSystemProxyEnv } = require("./acp-bridge.cjs");
+
+const isWindows = process.platform === "win32";
+const system32 = path.join(process.env.SystemRoot || "C:\\Windows", "System32");
+
+function startPowerShell(cwd, env) {
+  // The UI sends complete lines. Keep one shell per tab for location and variables.
+  const shell = path.join(system32, "WindowsPowerShell", "v1.0", "powershell.exe");
+  return spawn(shell, [
+    "-NoLogo", "-NoProfile", "-NonInteractive", "-NoExit", "-Command",
+    "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+  ], { cwd, env, windowsHide: true, stdio: "pipe" });
+}
+
+function stopPowerShell(proc) {
+  if (!proc.pid || proc.exitCode !== null || proc.signalCode !== null) return;
+  // Only stop this tab's process tree, including any running external command.
+  execFile(path.join(system32, "taskkill.exe"), ["/PID", String(proc.pid), "/T", "/F"],
+    { windowsHide: true, timeout: 3000 }, (error) => {
+      if (error && proc.exitCode === null && proc.signalCode === null) proc.kill();
+    });
+}
 
 const PTY_HELPER_PY = `
 import os, pty, select, signal, struct, sys, fcntl, termios
@@ -66,31 +88,46 @@ class TerminalService extends EventEmitter {
     env.TERM = "xterm-256color";
     env.COLORTERM = "truecolor";
 
-    const proc = spawn("python3", ["-u", "-c", PTY_HELPER_PY, shell, cwd], {
-      cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const proc = isWindows
+      ? startPowerShell(cwd, env)
+      : spawn("python3", ["-u", "-c", PTY_HELPER_PY, shell, cwd], {
+          cwd,
+          env,
+          stdio: ["pipe", "pipe", "pipe"],
+        });
 
-    proc.stdout.on("data", (chunk) => {
-      this.emit("data", { id, data: chunk.toString("utf8") });
-    });
+    this.sessions.set(id, { proc, cwd });
+    const isCurrent = () => this.sessions.get(id)?.proc === proc;
+    const output = (data) => {
+      if (isCurrent()) this.emit("data", { id, data });
+    };
+    if (isWindows) {
+      output("Windows PowerShell · 管道模式，不支持全屏交互。Ctrl+C 会重启当前终端并重置工作目录及变量。\r\n");
+    }
 
-    proc.stderr.on("data", (chunk) => {
-      this.emit("data", { id, data: chunk.toString("utf8") });
-    });
+    proc.stdout.setEncoding("utf8").on("data", output);
+    proc.stderr.setEncoding("utf8").on("data", output);
+    const reportError = (error) => output("\n[终端错误] " + error.message + "\n");
+    proc.on("error", reportError);
+    proc.stdin.on("error", reportError);
 
-    proc.on("exit", (code) => {
+    proc.on("close", (code) => {
+      // A restart can reuse the tab ID before the previous process closes.
+      if (!isCurrent()) return;
       this.sessions.delete(id);
       this.emit("exit", { id, code });
     });
 
-    this.sessions.set(id, { proc, cwd });
     return { id, cwd };
   }
 
   write(id, data) {
     const s = this.sessions.get(id);
+    if (isWindows && s && data === "\x03") {
+      // A pipe cannot deliver a console Ctrl+C event.
+      this.create(id, s.cwd);
+      return;
+    }
     if (s && s.proc.stdin.writable) {
       s.proc.stdin.write(data);
     }
@@ -100,7 +137,8 @@ class TerminalService extends EventEmitter {
     const s = this.sessions.get(id);
     if (s) {
       try {
-        s.proc.kill("SIGTERM");
+        if (isWindows) stopPowerShell(s.proc);
+        else s.proc.kill("SIGTERM");
       } catch {
         // ignore
       }

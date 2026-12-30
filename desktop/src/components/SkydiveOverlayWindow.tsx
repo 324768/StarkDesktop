@@ -4,6 +4,177 @@ import type { FreefallEngineStatus, SkydiveConfig } from "../types";
 import { SkydiveGlowingOrb } from "./SkydiveIcon";
 
 export const SkydiveOverlayWindow: React.FC = () => {
+  const [engine, setEngine] = useState<FreefallEngineStatus | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  // Resolve the engine before mounting Freefall, which starts speech recognition.
+  useEffect(() => {
+    let mounted = true;
+    window.stark.skydiveStatus().then(({ engine }) => {
+      if (!mounted) return;
+      if (engine?.platform) setEngine(engine);
+      else setFailed(true);
+    }).catch(() => {
+      if (mounted) setFailed(true);
+    });
+    return () => { mounted = false; };
+  }, []);
+
+  if (failed) {
+    return (
+      <div className="skydive-overlay-viewport">
+        <div className="skydive-overlay-install-card error">
+          无法读取 Freedive 状态，请重新打开。
+          <button type="button" className="skydive-overlay-dismiss-btn" aria-label="关闭 Freedive"
+            onClick={() => window.stark.skydiveToggle(false)}><X size={14} /></button>
+        </div>
+      </div>
+    );
+  }
+  if (!engine) return null;
+  return engine.platform === "win32" ? <WindowsOverlay engine={engine} /> : <FreefallOverlay />;
+};
+
+type WindowsNotice = { kind: "reply" | "error" | "warn"; text: string };
+
+const WindowsOverlay: React.FC<{ engine: FreefallEngineStatus }> = ({ engine }) => {
+  const [draft, setDraft] = useState("");
+  const [progress, setProgress] = useState(engine.runningTask ? "正在执行…" : "");
+  const [notice, setNotice] = useState<WindowsNotice | null>(null);
+  const busy = Boolean(progress);
+  // IPC can deliver a prompt or an exit before the invocation's promise resolves.
+  const runRef = useRef<symbol | null>(engine.runningTask ? Symbol() : null);
+  const pendingRef = useRef<WindowsNotice | null>(null);
+  const lastReply = useRef("");
+
+  const finish = useCallback((result: WindowsNotice | null) => {
+    runRef.current = null;
+    pendingRef.current = null;
+    setProgress("");
+    setNotice(result);
+  }, []);
+
+  const stop = useCallback(async () => {
+    const run = runRef.current;
+    if (!run) return;
+    pendingRef.current = null;
+    setNotice(null);
+    setProgress("正在停止…");
+    const result = await window.stark.skydiveStopTask().catch(() => null);
+    if (run !== runRef.current) return;
+    if (result?.ok) finish({ kind: "reply", text: "已停止" });
+    else setProgress("停止失败，请重试");
+  }, [finish]);
+
+  useEffect(() => {
+    window.stark.getState().then((st) => {
+      document.documentElement.dataset.theme = st.theme === "dark" ? "dark" : "light";
+    }).catch(() => {});
+    const unsubscribe = window.stark.onSkydiveTaskEvent((event) => {
+      if (!runRef.current) return;
+      if (event.type === "exit") {
+        const failed = event.errorKind !== "cancelled" && Boolean(event.error || event.code);
+        const message = event.error || (failed ? "执行失败" : event.reply || event.summary || lastReply.current);
+        finish({ kind: failed ? "error" : "reply", text: message || "已完成" });
+      } else if (event.type === "confirm" && event.prompt) {
+        pendingRef.current = { kind: "warn", text: event.prompt };
+        setNotice(pendingRef.current);
+        setProgress("需要确认");
+      } else if (!pendingRef.current && event.type === "log" && event.line) {
+        setProgress(event.line);
+      } else if (!pendingRef.current && event.type === "say" && event.text) {
+        lastReply.current = event.text;
+        setNotice({ kind: "reply", text: event.text });
+      }
+    });
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing || e.repeat) return;
+      if (runRef.current) void stop();
+      else void window.stark.skydiveToggle(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [finish, stop]);
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const text = draft.trim();
+    if (!text || runRef.current) return;
+    const run = Symbol();
+    runRef.current = run;
+    lastReply.current = "";
+    setProgress("正在执行…");
+    setNotice(null);
+    setDraft("");
+    const result = await window.stark.skydiveRunTask(text).catch(() => null);
+    if (run === runRef.current && !result?.ok) {
+      finish({ kind: "error", text: result?.error || "无法启动任务，请重试。" });
+      setDraft(text);
+    }
+  };
+
+  const confirm = async (allow: boolean) => {
+    const run = runRef.current;
+    if (!run || !notice || pendingRef.current !== notice) return;
+    pendingRef.current = null;
+    setNotice(null);
+    setProgress(allow ? "正在执行…" : "已拒绝");
+    const result = await window.stark.skydiveConfirmResponse(allow).catch(() => null);
+    if (run === runRef.current && !pendingRef.current && !result?.ok) void stop();
+  };
+
+  return (
+    <div className="skydive-overlay-viewport skydive-windows">
+      <form className="skydive-overlay-pill" onSubmit={submit}>
+        <span className="drag-region" title="拖动 Freedive">
+          <SkydiveGlowingOrb size={32} state={busy ? "working" : "idle"} />
+        </span>
+        {busy ? (
+          <>
+            <span role="status" className="skydive-windows-progress" title={progress}>{progress}</span>
+            <button type="button" className="skydive-pill-stop-btn" title="停止任务 (Esc)"
+              aria-label="停止任务" onClick={stop}><Square size={10} fill="currentColor" /></button>
+          </>
+        ) : (
+          <>
+            <input autoFocus className="skydive-overlay-input" aria-label="输入电脑操控指令"
+              placeholder="试试“打开记事本”" value={draft} onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.nativeEvent.isComposing || e.repeat)) e.preventDefault();
+              }} />
+            <button type="submit" className="skydive-pill-stop-btn" aria-label="发送"
+              disabled={!draft.trim()}><ArrowUp size={15} /></button>
+          </>
+        )}
+        <button type="button" className="skydive-overlay-dismiss-btn" title="关闭 Freedive"
+          aria-label="关闭 Freedive" onClick={() => window.stark.skydiveToggle(false)}><X size={15} /></button>
+      </form>
+      {notice && (
+        <div className={`skydive-overlay-install-card ${notice.kind}`}
+          role={notice.kind === "warn" ? "alertdialog" : "status"} aria-label={notice.kind === "warn" ? "需要确认" : undefined}>
+          <div className="skydive-windows-message" tabIndex={0} key={notice.text}>{notice.text}</div>
+          {notice.kind === "warn" ? (
+            <div className="skydive-windows-actions">
+              <button type="button" className="btn-secondary" onClick={() => confirm(false)}>拒绝</button>
+              <button type="button" className="btn-primary" onClick={(e) => {
+                // A rapid double-click must not approve the next prompt.
+                if (e.detail < 2) void confirm(true);
+              }}>允许</button>
+            </div>
+          ) : (
+            <button type="button" className="skydive-overlay-dismiss-btn" onClick={() => setNotice(null)}
+              aria-label="关闭提示"><X size={14} /></button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const FreefallOverlay: React.FC = () => {
   const [phase, setPhase] = useState<"listening" | "working" | "idle">("listening");
   const [statusLabel, setStatusLabel] = useState("Listening");
   const [draft, setDraft] = useState("");

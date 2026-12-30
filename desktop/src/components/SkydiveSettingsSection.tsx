@@ -50,6 +50,8 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
   const [customModalOpen, setCustomModalOpen] = useState(false);
   const [customDraft, setCustomDraft] = useState("");
   const [engine, setEngine] = useState<FreefallEngineStatus | null>(null);
+  const [statusError, setStatusError] = useState(false);
+  const windows = engine?.platform === "win32";
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [progressText, setProgressText] = useState<string>("");
@@ -70,6 +72,7 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
 
   const refreshStatus = useCallback(async () => {
     const res = await window.stark.skydiveStatus().catch(() => null);
+    setStatusError(!res?.engine);
     if (res) {
       setEngine(res.engine || null);
     }
@@ -77,7 +80,6 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
 
   useEffect(() => {
     refreshStatus();
-    loadDockIcons();
     const u1 = window.stark.onSkydiveStatus?.((payload) => {
       if (payload?.engine) setEngine(payload.engine);
     });
@@ -95,6 +97,10 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
       u2?.();
     };
   }, [refreshStatus]);
+
+  useEffect(() => {
+    if (engine?.platform === "darwin") loadDockIcons();
+  }, [engine?.platform, loadDockIcons]);
 
   useEffect(() => {
     if (openMenu === "none") return;
@@ -300,24 +306,77 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
   const activeDockId = dockPayload?.dockIconId || cfg.dockIconId || "builtin:freedive";
   const dockCustoms = dockPayload?.customs || [];
 
+  if (!engine) {
+    return (
+      <div className="settings-row-line">
+        {statusError ? t("无法读取 Freedive 状态") : t("正在读取 Freedive 状态…")}
+        {statusError && <button type="button" className="btn-secondary" onClick={refreshStatus}>{t("重试")}</button>}
+      </div>
+    );
+  }
+
   return (
     <div ref={rootRef} className="skydive-settings-root">
       <div className="config-settings-header">
         <div>
           <h1 className="settings-page-title">Freedive</h1>
           <p className="settings-page-subtitle">
-            {t("Control your computer at the speed of thought, just by speaking or typing.")}
+            {windows
+              ? t("在浮窗里输入指令，例如“打开记事本”“列出窗口”“现在几点”或“在记事本输入 你好”。")
+              : t("Control your computer at the speed of thought, just by speaking or typing.")}
           </p>
         </div>
       </div>
 
-      {/* Exact Codex Image 1 Top 4 Rows */}
+      {windows && (
+        <>
+          <div className="settings-row-line">
+            <div>
+              <div className="settings-row-label">
+                {t("Windows 内置引擎")}{" "}
+                <span className={`skydive-engine-badge ${engine.brainReady ? "ok" : "warn"}`}>
+                  {engine.brainReady ? t("就绪") : t("不可用")}
+                </span>
+              </div>
+              <div className="settings-row-desc">
+                {engine.error || t("支持打开应用、查看窗口和操作可识别的控件。点击和输入前会请你确认。")}
+              </div>
+            </div>
+            <button type="button" className="btn-secondary" onClick={async () => {
+              const result = await window.stark.skydiveToggle(true).catch(() => null);
+              if (!result?.ok) onShowToast?.(t("无法打开 Freedive"));
+            }}>{t("打开 Freedive")}</button>
+          </div>
+          <div className="settings-row-line">
+            <div>
+              <div className="settings-row-label">{t("模型与隐私")}</div>
+              <div className="settings-row-desc">
+                {t("内置指令在本机执行。其他指令和自定义指令交给选定的模型处理。发送窗口标题或控件信息前会请你确认，不发送屏幕截图。")}
+              </div>
+            </div>
+          </div>
+          <div className="settings-row-line">
+            <div className="settings-row-label">{t("指令模型")}</div>
+            {renderSelect<"active" | "deepseek">(
+              "windowsProvider", cfg.windowsProvider || "active",
+              [{ value: "active", label: t("跟随当前服务商") }, { value: "deepseek", label: "DeepSeek" }],
+              (windowsProvider) => updateSkydive({ windowsProvider })
+            )}
+          </div>
+        </>
+      )}
+
       <div className="settings-row-line">
-        <div className="settings-row-label">{t("Hotkey")}</div>
+        <div className="settings-row-label">{windows ? t("打开或关闭浮窗") : t("Hotkey")}</div>
         {renderSelect(
           "hotkey",
           cfg.hotkey,
-          [
+          windows ? [
+            { value: "none", label: t("无快捷键") },
+            { value: "Alt+Shift+Space", label: "Alt + Shift + Space" },
+            { value: "Control+Shift+K", label: "Ctrl + Shift + K" },
+            { value: "Control+Shift+Space", label: "Ctrl + Shift + Space" },
+          ] : [
             { value: "none", label: "None" },
             { value: "Control+Space", label: "⌃Space" },
             { value: "Alt+Shift+Space", label: "⌥⇧Space" },
@@ -328,7 +387,7 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
         )}
       </div>
 
-      <div className="settings-row-line">
+      {!windows && <div className="settings-row-line">
         <div className="settings-row-label">{t("Model speed")}</div>
         {renderSelect(
           "modelSpeed",
@@ -340,18 +399,18 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
           ],
           (modelSpeed) => updateSkydive({ modelSpeed })
         )}
-      </div>
+      </div>}
 
       <div className="settings-row-line">
-        <div className="settings-row-label">{t("Mouse speed")}</div>
+        <div className="settings-row-label">{windows ? t("操作速度") : t("Mouse speed")}</div>
         {renderSelect(
           "mouseSpeed",
           cfg.mouseSpeed,
           [
-            { value: "default", label: "Default" },
-            { value: "slow", label: "Slow" },
-            { value: "fast", label: "Fast" },
-            { value: "instant", label: "Instant" },
+            { value: "default", label: windows ? t("默认") : "Default" },
+            { value: "slow", label: windows ? t("慢速") : "Slow" },
+            { value: "fast", label: windows ? t("快速") : "Fast" },
+            { value: "instant", label: windows ? t("无延迟") : "Instant" },
           ],
           (mouseSpeed) => updateSkydive({ mouseSpeed })
         )}
@@ -359,7 +418,7 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
 
       <div className="settings-row-line notif-last-row">
         <div>
-          <div className="settings-row-label">{t("Custom instructions")}</div>
+          <div className="settings-row-label">{windows ? t("自定义指令") : t("Custom instructions")}</div>
           {cfg.customInstructions.trim() && (
             <div className="settings-row-desc" style={{ maxWidth: 460, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {cfg.customInstructions.trim()}
@@ -378,7 +437,7 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
         </button>
       </div>
 
-      {/* Bottom Codex Image 1 Section */}
+      {!windows && <>
       <div className="skydive-bottom-divider" />
 
       <div className="settings-row-line">
@@ -718,18 +777,22 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
         </div>
       )}
 
+      </>}
+
       {/* Custom Instructions Modal */}
       {customModalOpen && (
         <div className="voice-modal-overlay" onClick={() => setCustomModalOpen(false)}>
           <div className="voice-modal-card" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
             <div className="voice-modal-header">
-              <div className="voice-modal-title">{t("Custom instructions")}</div>
+              <div className="voice-modal-title">{windows ? t("自定义指令") : t("Custom instructions")}</div>
               <button type="button" className="icon-btn" onClick={() => setCustomModalOpen(false)}>
                 <X size={16} />
               </button>
             </div>
             <p className="settings-row-desc" style={{ marginTop: 0 }}>
-              {t("为 Freedive（Freefall 引擎）附加长期偏好指令，每次语音或打字操控电脑时都会自动携带。")}
+              {windows
+                ? t("调用当前模型时，Freedive 会附上这些偏好。请勿填写密码、密钥或其他敏感信息。")
+                : t("为 Freedive（Freefall 引擎）附加长期偏好指令，每次语音或打字操控电脑时都会自动携带。")}
             </p>
             <textarea
               autoFocus

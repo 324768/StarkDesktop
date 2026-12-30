@@ -45,20 +45,31 @@ function normalizeBaseUrl(url) {
   return String(url || "").trim().replace(/\/+$/, "");
 }
 
-function readProvidersStore() {
+function readProvidersStore(strict = false) {
   const fallback = { activeProviderId: "builtin-xai", providers: [] };
   try {
     if (fs.existsSync(PROVIDERS_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(PROVIDERS_FILE, "utf8"));
+      if (strict && !Array.isArray(parsed?.providers)) throw new Error("Invalid provider store");
       return {
         activeProviderId: parsed?.activeProviderId || "builtin-xai",
         providers: Array.isArray(parsed?.providers) ? parsed.providers : [],
       };
     }
   } catch {
-    // ignore corrupt file
+    if (strict) throw new Error("已有模型配置无法读取，未覆盖原文件。");
   }
   return fallback;
+}
+
+function writeAtomic(file, content) {
+  const tmp = file + "." + process.pid + ".tmp";
+  try {
+    fs.writeFileSync(tmp, content, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } finally {
+    if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+  }
 }
 
 function writeProvidersStore(store) {
@@ -67,7 +78,7 @@ function writeProvidersStore(store) {
     activeProviderId: store?.activeProviderId || "builtin-xai",
     providers: Array.isArray(store?.providers) ? store.providers : [],
   };
-  fs.writeFileSync(PROVIDERS_FILE, JSON.stringify(next, null, 2), "utf8");
+  writeAtomic(PROVIDERS_FILE, JSON.stringify(next, null, 2));
   return next;
 }
 
@@ -82,7 +93,7 @@ function stripManagedBlock(tomlText) {
   return tomlText.trimEnd();
 }
 
-function buildManagedTomlBlock(store, hasExternalModelsSection = false) {
+function buildManagedTomlBlock(store, hasExternalModelsSection = false, rewrite = baseUrlRewriter) {
   const providers = (store.providers || []).filter((p) => p && p.baseUrl);
   if (providers.length === 0) return "";
 
@@ -100,13 +111,14 @@ function buildManagedTomlBlock(store, hasExternalModelsSection = false) {
     const catalogKey = makeCatalogKey(activeCustom.id, firstModel);
     lines.push("[models]");
     lines.push(`default = ${tomlString(catalogKey)}`);
+    if (activeCustom.quickId) lines.push(`session_summary = ${tomlString(catalogKey)}`);
     lines.push("");
   }
 
   for (const p of providers) {
     const pKey = slugifyId(p.id || p.name);
     const baseUrl = normalizeBaseUrl(p.baseUrl);
-    const effectiveBaseUrl = baseUrlRewriter ? baseUrlRewriter(pKey, baseUrl) || baseUrl : baseUrl;
+    const effectiveBaseUrl = rewrite ? rewrite(pKey, baseUrl) || baseUrl : baseUrl;
     const backend = p.apiBackend || "chat_completions";
 
     lines.push(`[model_providers.${tomlString(pKey)}]`);
@@ -117,7 +129,10 @@ function buildManagedTomlBlock(store, hasExternalModelsSection = false) {
       lines.push(`context_window = ${Math.round(Number(p.contextWindow))}`);
     }
 
-    if (backend === "messages") {
+    if (p.quickId) {
+      // The agent requires an auth indicator. Only the local proxy uses the actual key.
+      if (effectiveBaseUrl.startsWith("http://127.0.0.1:")) lines.push('api_key = "local-proxy"');
+    } else if (backend === "messages") {
       // Anthropic Messages uses x-api-key + anthropic-version headers
       if (p.authMode === "api_key" && p.apiKey) {
         lines.push(
@@ -192,17 +207,20 @@ function syncProvidersToGrokConfig(store) {
     const activeCustom = (store.providers || []).find((p) => p.id === store.activeProviderId);
     if (activeCustom && Array.isArray(activeCustom.models) && activeCustom.models.length > 0) {
       const catalogKey = makeCatalogKey(activeCustom.id, activeCustom.models[0]);
-      cleaned = cleaned.replace(/^(\s*\[models\]\s*\n)([\s\S]*?)(?=\n\s*\[|$)/m, (_, hdr, body) => {
-        if (/^\s*default\s*=/m.test(body)) {
-          return hdr + body.replace(/^\s*default\s*=.*$/m, `default = ${tomlString(catalogKey)}`);
+      cleaned = cleaned.replace(/^([ \t]*\[models\][ \t]*\r?\n?)([\s\S]*?)(?=^[ \t]*\[|(?![\s\S]))/m, (_, hdr, body) => {
+        const keys = activeCustom.quickId ? ["default", "session_summary"] : ["default"];
+        for (const key of keys) {
+          const line = key + " = " + tomlString(catalogKey);
+          const pattern = new RegExp("^[ \\t]*" + key + "\\s*=.*$", "m");
+          body = pattern.test(body) ? body.replace(pattern, () => line) : line + "\n" + body;
         }
-        return `${hdr}default = ${tomlString(catalogKey)}\n${body}`;
+        return hdr.trimEnd() + "\n" + body;
       });
     }
   }
   const block = buildManagedTomlBlock(store, hasExternalModels);
   const next = [cleaned, block].filter(Boolean).join("\n\n") + "\n";
-  fs.writeFileSync(GROK_CONFIG_FILE, next, "utf8");
+  if (next !== existing) writeAtomic(GROK_CONFIG_FILE, next);
 }
 
 function buildCustomModelOptions(store, activeOnly = false) {
@@ -261,6 +279,9 @@ function saveProvider(input) {
   }
 
   const id = input.id ? String(input.id) : slugifyId(name);
+  if (store.providers.some((p) => p.quickId && p.id === id)) {
+    throw new Error("请使用快速配置更新此服务商。");
+  }
   const models = Array.isArray(input.models)
     ? Array.from(new Set(input.models.map((m) => String(m || "").trim()).filter(Boolean)))
     : [];
@@ -419,6 +440,7 @@ function testProviderConnection(input) {
 }
 
 module.exports = {
+  buildManagedTomlBlock,
   readProvidersStore,
   writeProvidersStore,
   syncProvidersToGrokConfig,

@@ -131,7 +131,8 @@ class ProviderHeaderProxy {
     this.routes = new Map(); // providerKey -> real normalized baseUrl
   }
 
-  setRoutes(routeMap) {
+  setRoutes(routeMap, authorize = null) {
+    this.authorize = authorize;
     this.routes.clear();
     for (const [k, v] of Object.entries(routeMap || {})) {
       const key = String(k || "").trim();
@@ -217,7 +218,19 @@ class ProviderHeaderProxy {
 
     const targetUrl = new URL(`${realBase}${remainder}`);
     const outHeaders = sanitizeOutgoingHeaders(req.headers, targetUrl.host);
-    const proxyUrl = resolveUpstreamProxyUrl(targetUrl);
+    let useLocalGateway = false;
+    try {
+      const auth = this.authorize?.(providerKey, targetUrl, req.method);
+      if (auth) {
+        outHeaders.authorization = auth;
+        useLocalGateway = targetUrl.protocol === "http:";
+      }
+    } catch {
+      res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ error: { message: "请检查官方接口或重新配置密钥。" } }));
+      return;
+    }
+    const proxyUrl = useLocalGateway ? null : resolveUpstreamProxyUrl(targetUrl);
 
     let upstreamReq;
     const onUpstreamResponse = (upstreamRes) => {

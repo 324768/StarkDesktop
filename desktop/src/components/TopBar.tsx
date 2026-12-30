@@ -26,12 +26,7 @@ import {
 import type { AppMode, RightPaneMode, ThreadSummary } from "../types";
 import { CodexSidebarToggleIcon } from "./BotCharacter";
 import { useI18n } from "../i18n";
-
-function baseName(p: string): string {
-  const clean = (p || "").replace(/\/+$/, "");
-  const idx = clean.lastIndexOf("/");
-  return idx >= 0 ? clean.slice(idx + 1) : clean;
-}
+import { baseName, normPath } from "../projectPath";
 
 interface TopBarProps {
   appMode?: AppMode;
@@ -271,14 +266,13 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* F.R.I.D.A.Y History Dropdown Menu (distinguishes project-linked vs standalone chats like Sidebar) */}
         {menuOpen && isFriday && (() => {
-          const cleanPath = (p?: string) => (p || "").replace(/\/+$/, "");
           const projectMap = new Map<string, ThreadSummary[]>();
           const standalone: ThreadSummary[] = [];
-          const normalizedProjects = projects.map((p) => cleanPath(p)).filter(Boolean);
+          const normalizedProjects = projects.map(normPath).filter(Boolean);
 
           for (const item of historyThreads) {
-            const pRoot = cleanPath(item.projectRoot);
-            const cRoot = cleanPath(item.cwd);
+            const pRoot = normPath(item.projectRoot);
+            const cRoot = normPath(item.cwd);
             const matchedProj = normalizedProjects.find((p) => p === pRoot || p === cRoot);
             if (matchedProj) {
               const list = projectMap.get(matchedProj) || [];

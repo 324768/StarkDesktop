@@ -1,4 +1,4 @@
-const { spawn, execFileSync } = require("child_process");
+const childProcess = require("child_process");
 const EventEmitter = require("events");
 const fs = require("fs");
 const os = require("os");
@@ -22,16 +22,30 @@ function ensureLoopbackNoProxy(env) {
 
 function detectSystemProxyEnv() {
   const env = { ...process.env };
+  const windows = process.platform === "win32";
+  // A plain object loses the case-insensitive lookup provided by process.env on Windows.
+  if (windows) {
+    for (const key of Object.keys(env)) {
+      if (key !== "PATH" && key.toUpperCase() === "PATH") {
+        env.PATH ||= env[key];
+        delete env[key];
+      }
+    }
+  }
   const cargoBin = path.join(os.homedir(), ".cargo", "bin");
-  if (!env.PATH || !env.PATH.includes(cargoBin)) {
-    env.PATH = `${cargoBin}:${env.PATH || "/usr/local/bin:/usr/bin:/bin"}`;
+  const inherited = env.PATH || (windows ? "" : "/usr/local/bin:/usr/bin:/bin");
+  const hasCargo = inherited.split(path.delimiter).some((dir) =>
+    windows ? dir.toLowerCase() === cargoBin.toLowerCase() : dir === cargoBin
+  );
+  if (!hasCargo) {
+    env.PATH = [cargoBin, inherited].filter(Boolean).join(path.delimiter);
   }
   if (env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY) {
     return ensureLoopbackNoProxy(env);
   }
   if (process.platform === "darwin") {
     try {
-      const out = execFileSync("scutil", ["--proxy"], { encoding: "utf8", timeout: 2000 });
+      const out = childProcess.execFileSync("scutil", ["--proxy"], { encoding: "utf8", timeout: 2000 });
       const httpEnabled = /HTTPEnable\s*:\s*1/.test(out);
       const httpsEnabled = /HTTPSEnable\s*:\s*1/.test(out);
       const hostMatch = out.match(/HTTPSProxy\s*:\s*(\S+)/) || out.match(/HTTPProxy\s*:\s*(\S+)/);
@@ -52,24 +66,28 @@ function detectSystemProxyEnv() {
 }
 
 function resolveBackendBinary(repoRoot) {
+  // An explicit path or command is authoritative, including when it fails to launch.
+  const override = process.env.STARK_BACKEND_BIN?.trim();
+  if (override) return override;
+  const suffix = process.platform === "win32" ? ".exe" : "";
   const candidates = [
-    process.env.STARK_BACKEND_BIN,
-    path.join(repoRoot, "target", "release", "xai-grok-pager"),
-    path.join(repoRoot, "target", "debug", "xai-grok-pager"),
-    path.join(os.homedir(), ".grok", "bin", "grok"),
-  ].filter(Boolean);
+    path.join(repoRoot, "target", "release", "xai-grok-pager" + suffix),
+    path.join(repoRoot, "target", "debug", "xai-grok-pager" + suffix),
+    path.join(os.homedir(), ".grok", "bin", "grok" + suffix),
+  ];
 
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) {
       return candidate;
     }
   }
-  return "grok";
+  return "grok" + suffix;
 }
 
 class AcpBridge extends EventEmitter {
-  constructor(repoRoot) {
+  constructor(repoRoot, { grokHome } = {}) {
     super();
+    this.grokHome = grokHome;
     this.repoRoot = repoRoot;
     this.binaryPath = resolveBackendBinary(repoRoot);
     this.proc = null;
@@ -89,28 +107,57 @@ class AcpBridge extends EventEmitter {
     if (this.startingPromise) {
       return this.startingPromise;
     }
-    this.startingPromise = this._start().finally(() => {
-      this.startingPromise = null;
+    const starting = this._start().finally(() => {
+      if (this.startingPromise === starting) this.startingPromise = null;
     });
-    return this.startingPromise;
+    this.startingPromise = starting;
+    return starting;
   }
 
   async _start() {
     this.binaryPath = resolveBackendBinary(this.repoRoot);
     const env = detectSystemProxyEnv();
+    if (this.grokHome) env.GROK_HOME = this.grokHome;
     env.GROK_DISABLE_AUTOUPDATER = "1";
     env.STARK_CLIENT_NAME = "S.T.A.R.K.";
     env.STARK_CLIENT_VERSION = "2.0.0";
 
-    this.proc = spawn(this.binaryPath, ["agent", "--no-leader", "stdio"], {
-      cwd: this.repoRoot,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
+    this.stderrRing = [];
+    let proc;
+    try {
+      proc = childProcess.spawn(this.binaryPath, ["agent", "--no-leader", "stdio"], {
+        cwd: this.repoRoot,
+        env,
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (err) {
+      this.stderrRing.push(err.message);
+      throw err;
+    }
+    this.proc = proc;
+    const onError = (err) => {
+      if (this.proc !== proc) return;
+      this.stderrRing.push(err.message);
+      this._disconnect(proc, err);
+      if (this.listenerCount("error")) this.emit("error", err);
+    };
+    proc.on("error", onError);
+    proc.once("exit", (code, signal) => {
+      const err = new Error(`Backend process exited (code=${code}, signal=${signal})`);
+      this._disconnect(proc, err, code, signal);
     });
+    // A missing executable emits error without exit. Wait before touching the pipes.
+    await EventEmitter.once(proc, "spawn");
+    if (this.proc !== proc) throw new Error("Backend stopped during startup");
 
-    this.rl = readline.createInterface({ input: this.proc.stdout });
+    proc.stdin.on("error", onError);
+    proc.stderr.on("error", onError);
+    this.rl = readline.createInterface({ input: proc.stdout });
+    this.rl.on("error", onError);
 
     this.rl.on("line", (line) => {
+      if (this.proc !== proc) return;
       const trimmed = line.trim();
       if (!trimmed) return;
       let msg;
@@ -122,26 +169,12 @@ class AcpBridge extends EventEmitter {
       this._handleIncoming(msg);
     });
 
-    this.proc.stderr.on("data", (chunk) => {
+    proc.stderr.on("data", (chunk) => {
+      if (this.proc !== proc) return;
       const text = chunk.toString();
       this.stderrRing.push(text);
       if (this.stderrRing.length > 60) this.stderrRing.shift();
       this.emit("stderr", text);
-    });
-
-    this.proc.on("exit", (code, signal) => {
-      const err = new Error(`Backend process exited (code=${code}, signal=${signal})`);
-      for (const { reject } of this.pending.values()) {
-        reject(err);
-      }
-      this.pending.clear();
-      this.initialized = false;
-      this.proc = null;
-      this.emit("exit", { code, signal, stderr: this.stderrRing.join("") });
-    });
-
-    this.proc.on("error", (err) => {
-      this.emit("error", err);
     });
 
     const result = await this._rawRequest("initialize", {
@@ -157,7 +190,11 @@ class AcpBridge extends EventEmitter {
       _meta: {
         systemPromptOverride: buildStarkSystemPrompt(),
       },
+    }).catch((err) => {
+      onError(err);
+      throw err;
     });
+    if (this.proc !== proc) throw new Error("Backend stopped during initialization");
     this.initialized = true;
     this.initResult = result;
     this.emit("ready", { binaryPath: this.binaryPath, initResult: result });
@@ -320,15 +357,28 @@ class AcpBridge extends EventEmitter {
   }
 
   shutdown() {
-    if (this.proc && !this.proc.killed) {
+    this.startingPromise = null;
+    if (this.proc) this._disconnect(this.proc, new Error("Backend stopped"));
+  }
+
+  _disconnect(proc, err, code = null, signal = null) {
+    // A previous process may exit after restart() has already spawned its replacement.
+    if (this.proc !== proc) return;
+    this.proc = null;
+    this.initialized = false;
+    this.initResult = null;
+    this.rl?.close();
+    this.rl = null;
+    for (const { reject } of this.pending.values()) reject(err);
+    this.pending.clear();
+    if (code === null && signal === null && proc.pid && !proc.killed) {
       try {
-        this.proc.kill("SIGTERM");
+        proc.kill("SIGTERM");
       } catch {
         // ignore
       }
     }
-    this.proc = null;
-    this.initialized = false;
+    this.emit("exit", { code, signal, stderr: this.stderrRing.join("") });
   }
 }
 

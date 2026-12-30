@@ -398,7 +398,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <button
                     className="btn-primary"
                     onClick={async () => {
-                      await window.stark.authStartOAuth();
+                      try {
+                        await window.stark.authStartOAuth();
+                      } catch (error) {
+                        onShowToast?.(t("无法启动登录程序") + " · " + String(error));
+                      }
                     }}
                   >
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
