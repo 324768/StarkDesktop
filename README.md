@@ -1,22 +1,14 @@
 <div align="center">
 
 <h1>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://media.x.ai/v1/website/spacexai-symbol-white-transparent-0c31957f.png">
-    <source media="(prefers-color-scheme: light)" srcset="https://media.x.ai/v1/website/spacexai-symbol-black-transparent-6435cf42.png">
-    <img alt="SpaceXAI logo" src="https://media.x.ai/v1/website/spacexai-symbol-black-transparent-6435cf42.png" width="96">
-  </picture>
+  <img alt="S.T.A.R.K. logo" src="desktop/assets/logos/02-si-silicon-star/silicon-star-dark.svg" width="96">
   <br>
-  Grok Build (<code>grok</code>)
+  S.T.A.R.K. (<code>Stark</code>)
 </h1>
 
-**Grok Build** is SpaceXAI's terminal-based AI coding agent. It runs as a
-full-screen TUI that understands your codebase, edits files, executes shell
-commands, searches the web, and manages long-running tasks — interactively,
-headlessly for scripting/CI, or embedded in editors via the Agent Client
-Protocol (ACP).
+**S.T.A.R.K.** (also called **Stark**) is an AI coding agent and desktop engineering environment developed by **Shenzhen Doraemon's Pocket Artificial Intelligence Basic Technology Research Co., Ltd.** It runs both as a native desktop application (**S.T.A.R.K. Desktop**) and as a high-performance Rust agent runtime / terminal TUI (`xai-grok-pager`) that understands your codebase, edits files, executes shell commands, searches the web, and manages multi-step software engineering tasks — interactively, headlessly for scripting/CI, or embedded via the Agent Client Protocol (ACP).
 
-[Installing the released binary](#installing-the-released-binary) ·
+[S.T.A.R.K. Desktop](#stark-desktop) ·
 [Building from source](#building-from-source) ·
 [Documentation](#documentation) ·
 [Repository layout](#repository-layout) ·
@@ -24,32 +16,20 @@ Protocol (ACP).
 [Contributing](#contributing) ·
 [License](#license)
 
-![Grok Build TUI](https://media.x.ai/v1/website/universe-tui-screenshot-6f7a0837.png)
-
-**Learn more about Grok Build at [x.ai/cli](https://x.ai/cli)**
-
-This repository contains the Rust source for the `grok` CLI/TUI and its agent
-runtime. It is synced periodically from the SpaceXAI monorepo.
-
-A small `SOURCE_REV` file at the root records the full monorepo commit SHA
-for the version of the code present in this tree.
+This repository contains the Rust agent runtime (`xai-grok-pager` / ACP backend) and the Electron + React **S.T.A.R.K. Desktop** client (`desktop/`), maintained by **Shenzhen Doraemon's Pocket Artificial Intelligence Basic Technology Research Co., Ltd.**
 
 </div>
 
 ---
 
-## Installing the released binary
+## S.T.A.R.K. Desktop
 
-Prebuilt binaries are published for macOS, Linux, and Windows:
+**S.T.A.R.K. Desktop** (`desktop/`) provides the native macOS desktop GUI for **S.T.A.R.K.** and **Omnitrix**, backed directly by the local Rust ACP agent runtime:
 
 ```sh
-curl -fsSL https://x.ai/cli/install.sh | bash   # macOS / Linux / Git Bash
-irm https://x.ai/cli/install.ps1 | iex          # Windows PowerShell
-grok --version
+cargo build -p xai-grok-pager-bin
+cd desktop && npm run build && ./node_modules/.bin/electron .
 ```
-
-See the [changelog](https://x.ai/build/changelog) for the latest fixes,
-features, and improvements in each release.
 
 ## Building from source
 
@@ -78,14 +58,12 @@ cargo build -p xai-grok-pager-bin --release  # release binary: target/release/xa
 cargo check -p xai-grok-pager-bin            # fast validation
 ```
 
-The binary artifact is named `xai-grok-pager`; official installs ship it as
-`grok`. On first launch it opens your browser to authenticate — see the
-[authentication guide](crates/codegen/xai-grok-pager/docs/user-guide/02-authentication.md).
+The Rust runtime binary artifact is named `xai-grok-pager` (launched in ACP
+stdio mode by **S.T.A.R.K. Desktop**, or directly as a TUI). See the
+[authentication guide](crates/codegen/xai-grok-pager/docs/user-guide/02-authentication.md)
+for provider and model configuration.
 
 ## Documentation
-
-Full online documentation is available at
-[docs.x.ai/build/overview](https://docs.x.ai/build/overview).
 
 The user guide ships with the pager crate:
 [`crates/codegen/xai-grok-pager/docs/user-guide/`](crates/codegen/xai-grok-pager/docs/user-guide/)
@@ -96,7 +74,8 @@ MCP servers, skills, plugins, hooks, headless mode, sandboxing, and more.
 
 | Path | Contents |
 |------|----------|
-| `crates/codegen/xai-grok-pager-bin` | Composition-root package; builds the `xai-grok-pager` binary |
+| `desktop/` | **S.T.A.R.K. Desktop** native GUI application (Electron + React + TypeScript) |
+| `crates/codegen/xai-grok-pager-bin` | Composition-root package; builds the `xai-grok-pager` backend binary |
 | `crates/codegen/xai-grok-pager` | The TUI: scrollback, prompt, modals, rendering |
 | `crates/codegen/xai-grok-shell` | Agent runtime + leader/stdio/headless entry points |
 | `crates/codegen/xai-grok-tools` | Tool implementations (terminal, file edit, search, ...) |

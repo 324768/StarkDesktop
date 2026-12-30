@@ -2301,7 +2301,7 @@ mod tests {
         assert_eq!(
             first_5,
             vec![
-                "Grok Build TUI",
+                "S.T.A.R.K. TUI — Shenzhen Doraemon's Pocket Artificial Intelligence Basic Technology Research Co., Ltd.",
                 "",
                 "Usage: grok [OPTIONS] [PROMPT] [COMMAND]",
                 "",

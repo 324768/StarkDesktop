@@ -1,6 +1,6 @@
 # xai-grok-pager
 
-Terminal UI (TUI) for Grok Build. Provides the interactive full-screen interface
+Terminal UI (TUI) for **S.T.A.R.K.** (developed by Shenzhen Doraemon's Pocket Artificial Intelligence Basic Technology Research Co., Ltd.). Provides the interactive full-screen interface
 including the scrollback view, prompt input, session management, and all modal
 dialogs.
 

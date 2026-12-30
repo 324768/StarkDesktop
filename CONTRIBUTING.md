@@ -3,9 +3,7 @@
 This repository does **not** accept external pull requests or unsolicited
 patches.
 
-SpaceXAI develops this software internally. The public tree is published for
-source transparency and local builds under the terms of the Apache License,
-Version 2.0 (see [`LICENSE`](LICENSE)).
+Shenzhen Doraemon's Pocket Artificial Intelligence Basic Technology Research Co., Ltd. develops **S.T.A.R.K.** internally. This repository is maintained under the terms of the Apache License, Version 2.0 (see [`LICENSE`](LICENSE)).
 
 ## Security reports
 

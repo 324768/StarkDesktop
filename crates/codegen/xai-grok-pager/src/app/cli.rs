@@ -396,7 +396,7 @@ pub struct LeaderArgs {
 #[command(
     name = "grok",
     version = xai_grok_version::full_version(),
-    about = "Grok Build TUI",
+    about = "S.T.A.R.K. TUI — Shenzhen Doraemon's Pocket Artificial Intelligence Basic Technology Research Co., Ltd.",
     disable_version_flag = true,
     next_display_order = None,
     help_template = "\

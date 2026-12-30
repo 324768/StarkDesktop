@@ -1,6 +1,6 @@
-# Grok Build User Guide
+# S.T.A.R.K. User Guide
 
-Learn how to install, configure, and extend Grok Build, the terminal-based AI coding assistant from SpaceXAI.
+Learn how to install, configure, and extend S.T.A.R.K., the terminal-based AI coding assistant from Shenzhen Doraemon's Pocket Artificial Intelligence Basic Technology Research Co., Ltd..
 
 ---
 
@@ -20,7 +20,7 @@ Start here. These guides cover what you need on your first day.
 
 ## Tier 2: Core Feature Docs
 
-Customize and extend Grok Build.
+Customize and extend S.T.A.R.K..
 
 | # | Document | Description |
 |---|----------|-------------|
@@ -37,7 +37,7 @@ Customize and extend Grok Build.
 
 ## Tier 3: Advanced Usage Docs
 
-Automate, script, and integrate Grok Build with other systems.
+Automate, script, and integrate S.T.A.R.K. with other systems.
 
 | # | Document | Description |
 |---|----------|-------------|

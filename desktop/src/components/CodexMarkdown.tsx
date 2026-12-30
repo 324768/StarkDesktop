@@ -1,0 +1,207 @@
+import React, { useCallback, useMemo } from "react";
+import { marked } from "marked";
+import hljs from "highlight.js";
+
+marked.setOptions({ breaks: true, gfm: true });
+
+const LANG_DISPLAY_NAMES: Record<string, string> = {
+  sh: "Bash",
+  bash: "Bash",
+  zsh: "Zsh",
+  shell: "Shell",
+  console: "Shell",
+  py: "Python",
+  python: "Python",
+  js: "JavaScript",
+  javascript: "JavaScript",
+  jsx: "JSX",
+  ts: "TypeScript",
+  typescript: "TypeScript",
+  tsx: "TSX",
+  rs: "Rust",
+  rust: "Rust",
+  go: "Go",
+  golang: "Go",
+  java: "Java",
+  kt: "Kotlin",
+  kotlin: "Kotlin",
+  swift: "Swift",
+  c: "C",
+  cpp: "C++",
+  "c++": "C++",
+  cs: "C#",
+  csharp: "C#",
+  rb: "Ruby",
+  ruby: "Ruby",
+  php: "PHP",
+  sql: "SQL",
+  json: "JSON",
+  jsonc: "JSON",
+  yaml: "YAML",
+  yml: "YAML",
+  toml: "TOML",
+  xml: "XML",
+  html: "HTML",
+  css: "CSS",
+  scss: "SCSS",
+  less: "LESS",
+  md: "Markdown",
+  markdown: "Markdown",
+  diff: "Diff",
+  dockerfile: "Dockerfile",
+  docker: "Dockerfile",
+  nginx: "Nginx",
+  ini: "INI",
+  env: "Env",
+  graphql: "GraphQL",
+  text: "Plain text",
+  plaintext: "Plain text",
+  txt: "Plain text",
+};
+
+function formatLangLabel(rawLang?: string, detectedLang?: string): string {
+  const key = (rawLang || detectedLang || "").trim().toLowerCase().split(/\s+/)[0];
+  if (!key) return "Code";
+  if (LANG_DISPLAY_NAMES[key]) return LANG_DISPLAY_NAMES[key];
+  return key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+function escapeHtmlAttr(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function encodeRawCode(raw: string): string {
+  try {
+    return encodeURIComponent(raw);
+  } catch {
+    return escapeHtmlAttr(raw);
+  }
+}
+
+function decodeRawCode(encoded: string): string {
+  try {
+    return decodeURIComponent(encoded);
+  } catch {
+    return encoded;
+  }
+}
+
+// Inline SVGs matching Codex Desktop code block header icons (</> lang, ->| wrap, copy / check)
+const CODE_TAG_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline><line x1="14" y1="4" x2="10" y2="20"></line></svg>`;
+
+const WRAP_SVG = `<svg width="14.5" height="14.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="12" x2="15" y2="12"></line><polyline points="11 8 15 12 11 16"></polyline><line x1="19" y1="5" x2="19" y2="19"></line></svg>`;
+
+const COPY_SVG = `<svg width="14.5" height="14.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2.5"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`;
+
+const CHECK_SVG = `<svg width="14.5" height="14.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
+
+export function renderCodexMarkdown(md: string): string {
+  const renderer = new marked.Renderer();
+  renderer.code = ({ text, lang }) => {
+    const cleanLang = (lang || "").trim().split(/\s+/)[0];
+    const hasExplicit = Boolean(cleanLang && hljs.getLanguage(cleanLang));
+    let highlighted = "";
+    let detected: string | undefined;
+    try {
+      if (hasExplicit) {
+        highlighted = hljs.highlight(text, { language: cleanLang }).value;
+      } else {
+        const auto = hljs.highlightAuto(text);
+        highlighted = auto.value;
+        detected = auto.language;
+      }
+    } catch {
+      highlighted = escapeHtmlAttr(text);
+    }
+
+    const label = formatLangLabel(cleanLang, detected);
+    const encoded = encodeRawCode(text);
+
+    return (
+      `<div class="codex-code-block" data-raw-code="${encoded}">` +
+      `<div class="codex-code-header">` +
+      `<span class="codex-code-lang">${CODE_TAG_SVG}<span>${escapeHtmlAttr(label)}</span></span>` +
+      `<div class="codex-code-actions">` +
+      `<button type="button" class="codex-code-btn" data-code-action="wrap" title="自动换行" aria-label="自动换行">${WRAP_SVG}</button>` +
+      `<button type="button" class="codex-code-btn" data-code-action="copy" title="复制代码" aria-label="复制代码">` +
+      `<span class="codex-copy-icon">${COPY_SVG}</span>` +
+      `<span class="codex-check-icon">${CHECK_SVG}</span>` +
+      `</button>` +
+      `</div>` +
+      `</div>` +
+      `<pre class="codex-code-pre"><code class="hljs">${highlighted}</code></pre>` +
+      `</div>`
+    );
+  };
+  return marked.parse(md || "", { renderer }) as string;
+}
+
+interface CodexMarkdownProps {
+  markdown: string;
+  className?: string;
+  style?: React.CSSProperties;
+}
+
+export const CodexMarkdown: React.FC<CodexMarkdownProps> = ({
+  markdown,
+  className = "markdown-body",
+  style,
+}) => {
+  const html = useMemo(() => renderCodexMarkdown(markdown), [markdown]);
+
+  const handleClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+
+    const btn = target.closest<HTMLButtonElement>("[data-code-action]");
+    if (!btn) return;
+
+    const action = btn.getAttribute("data-code-action");
+    const block = btn.closest<HTMLElement>(".codex-code-block");
+    if (!block) return;
+
+    if (action === "wrap") {
+      e.preventDefault();
+      e.stopPropagation();
+      const isWrapped = block.classList.toggle("wrapped");
+      btn.classList.toggle("active", isWrapped);
+      btn.title = isWrapped ? "取消自动换行" : "自动换行";
+      return;
+    }
+
+    if (action === "copy") {
+      e.preventDefault();
+      e.stopPropagation();
+      const encoded = block.getAttribute("data-raw-code") || "";
+      const raw = decodeRawCode(encoded);
+      if (window.stark?.copyText) {
+        window.stark.copyText(raw).catch(() => {
+          navigator.clipboard?.writeText(raw).catch(() => {});
+        });
+      } else {
+        navigator.clipboard?.writeText(raw).catch(() => {});
+      }
+      btn.classList.add("copied");
+      const prevTimer = Number(btn.getAttribute("data-copy-timer") || "0");
+      if (prevTimer) window.clearTimeout(prevTimer);
+      const timer = window.setTimeout(() => {
+        btn.classList.remove("copied");
+        btn.removeAttribute("data-copy-timer");
+      }, 1600);
+      btn.setAttribute("data-copy-timer", String(timer));
+    }
+  }, []);
+
+  return (
+    <div
+      className={className}
+      style={style}
+      onClick={handleClick}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+};

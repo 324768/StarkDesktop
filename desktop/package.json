@@ -1,0 +1,29 @@
+{
+  "name": "stark-desktop",
+  "productName": "S.T.A.R.K.",
+  "version": "1.0.0",
+  "description": "S.T.A.R.K. — AI Agent Desktop Workspace by Shenzhen Doraemon's Pocket Artificial Intelligence Basic Technology Research Co., Ltd.",
+  "author": "Shenzhen Doraemon's Pocket Artificial Intelligence Basic Technology Research Co., Ltd.",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev:vite": "vite",
+    "build": "vite build",
+    "start": "vite build && electron .",
+    "dev": "ELECTRON_DEV=1 electron ."
+  },
+  "dependencies": {
+    "highlight.js": "^11.11.1",
+    "lucide-react": "^0.475.0",
+    "marked": "^15.0.7",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^35.1.5",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.2"
+  }
+}
