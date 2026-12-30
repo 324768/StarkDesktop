@@ -695,7 +695,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 setSearchOpen((v) => !v);
                 if (searchOpen) setSearchQuery("");
               }}
-              title={t("搜索聊天")}
+              title={t("搜索聊天") + " · 快速切换 " + shortcut("⌘K")}
             >
               <Search size={15} strokeWidth={1.65} />
             </button>

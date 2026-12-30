@@ -15,6 +15,11 @@ const summarize = "总结关键结论，并列出需要进一步核实的内容�
 const outline = "把任务拆成几个步骤，列出分工和验收标准。";
 const revise = "润色刚才的文案，保留事实，删掉空话。";
 const writing = /文案|写手|作者|写作|copywriter|\bwriter\b/i;
+const hotPostTopic = "现在小红书热门的帖子，附上选题依据，无法核实热度时请注明。";
+export interface BotPromptAction {
+  label: string;
+  text: string;
+}
 const specialties = [
   { aliases: ["写文案高手", "文案高手", "写手"], existing: /文案|写手|copywriter|\bwriter\b/i },
   { aliases: ["程序员", "开发工程师"], existing: /程序员|开发工程师|\bcoder\b/i },
@@ -41,17 +46,36 @@ const revisions = [
   "改成长图文，按段落给出配图建议。", "改成适合朋友圈的短文案。", "改成口语化表达，保留关键事实。",
 ];
 
-// The only text copied into a completion is the user's own typed prefix.
-// Chat content selects a template, never a snippet of history or model output.
-function starter(profile?: BotProfile) {
-  const role = profile ? profile.name + " " + profile.role : "";
-  if (writing.test(role)) return writePost;
-  if (/数据|分析|运营|analyst/i.test(role)) return analyze;
-  if (/代码审查|审查员|reviewer/i.test(role)) return "检查这段代码的边界条件，并列出遗漏的测试。";
-  if (/开发|程序员|coder/i.test(role)) return "梳理实现思路，列出需要修改的地方和验证步骤。";
-  if (/研究|调研|research/i.test(role)) return "对比几种可行方案，列出依据和仍待确认的问题。";
-  return outline;
-}
+// Only the user's typed prefix is copied. History selects a template and is
+// never quoted in the candidate. Unknown roles get no specialist shortcuts.
+const starters = [
+  { match: writing, copywriter: true, primary: writePost, alternatives: [
+    { label: "小红书热帖", text: "生成一篇" + hotPostTopic },
+    { label: "拟标题", text: "写三条不同角度的标题，并说明各自的亮点。" },
+  ] },
+  { match: /数据|分析|运营|analyst/i, primary: analyze, alternatives: [
+    { label: "核对口径", text: "检查指标定义、统计口径和时间范围是否一致。" },
+    { label: "排查异常", text: "找出数据中的异常值，区分录入问题与真实变化。" },
+  ] },
+  { match: /代码审查|审查员|reviewer/i, primary: "检查这段代码的边界条件，并列出遗漏的测试。", alternatives: [
+    { label: "评估风险", text: "按严重程度列出改动的风险和影响范围。" },
+    { label: "检查测试", text: "检查现有测试，指出遗漏的边界情况。" },
+  ] },
+  { match: /开发|程序员|coder/i, primary: "梳理实现思路，列出需要修改的地方和验证步骤。", alternatives: [
+    { label: "定位问题", text: "根据现象梳理复现步骤和可能的原因。" },
+    { label: "设计测试", text: "列出最小测试用例和每项的预期结果。" },
+  ] },
+  { match: /研究|调研|research/i, primary: "对比几种可行方案，列出依据和仍待确认的问题。", alternatives: [
+    { label: "查证来源", text: "核实核心说法，列出原始来源和时间。" },
+    { label: "比较方案", text: "用表格比较备选方案的条件、收益和局限。" },
+  ] },
+];
+
+const copyFormats = [
+  { label: "60 秒口播", text: "改成60秒口播稿", previous: /口播/ },
+  { label: "120 字短版", text: "改成120字以内", previous: /\d+\s*字/ },
+  { label: "朋友圈版", text: "改成适合朋友圈的短文案。", previous: /朋友圈/ },
+];
 
 function nextStep(topic: string, answered: boolean) {
   if (/小红书/.test(topic)) {
@@ -83,13 +107,24 @@ function postSuffix(tail: string) {
     "小红书文案，给出三个备选标题和一版正文。",
     "小红书笔记，附上标题、正文和话题标签。",
     "小红书帖子，附上标题、正文和话题标签。",
-    "现在小红书热门的帖子，附上选题依据，无法核实热度时请注明。",
+    hotPostTopic,
   ].find(s => s.startsWith(partial));
   return ending?.slice(partial.length) || "";
 }
 
 /** Full candidate including the exact input prefix, or "" when Tab should do nothing. */
-export function suggestBotPrompt({ text, messages, bot, group, members }: SuggestionContext): string {
+export function suggestBotPrompt(context: SuggestionContext): string {
+  return botPromptOptions(context).suggestion;
+}
+
+/** Visible actions are editable prefills, never dispatch commands. */
+export function botPromptOptions(context: SuggestionContext) {
+  const alternatives: BotPromptAction[] = [];
+  const suggestion = completePrompt(context, alternatives);
+  return { suggestion, alternatives };
+}
+
+function completePrompt({ text, messages, bot, group, members }: SuggestionContext, alternatives: BotPromptAction[]): string {
   if ((!bot && !group) || bot?.isPrivate || text.length > 120 || /[\r\n]/.test(text)) return "";
   const last = messages.at(-1);
   if (last?.streaming) return "";
@@ -118,9 +153,15 @@ export function suggestBotPrompt({ text, messages, bot, group, members }: Sugges
 
   // Only inspect the latest exchange. A divider, error or inaccessible author
   // breaks continuity, including when the team changed since the last answer.
+  const person = worker || recipient;
+  const role = person.name + " " + person.role;
+  const matches = starters.filter(item => item.match.test(role));
+  // A generalist may list writing, coding and analytics in a single profile.
+  // Only present specialist actions when that profile is unambiguous.
+  const starter = matches.length === 1 ? matches[0] : undefined;
   let action = !mention && !worker && group?.goal?.active
     ? "围绕群目标，梳理当前进度、待解决的问题和下一步分工。"
-    : starter(worker || recipient);
+    : starter?.primary || outline;
   let lead = "";
   let canReviseCopy = false;
   if (worker && last?.staffedBotId) {
@@ -133,13 +174,22 @@ export function suggestBotPrompt({ text, messages, bot, group, members }: Sugges
     const topic = [single?.task, last.text, prev?.role === "user" ? prev.text : ""]
       .map(s => s?.slice(0, 800)).join(" ");
     action = nextStep(topic, true);
-    const author = worker || recipient;
     canReviseCopy = !!last.text?.trim() && !last.staffedBotId && (last.delegation?.length || 0) <= 1 &&
-      writing.test(author.name + " " + author.role);
+      !!starter?.copywriter;
     if (worker) lead = "让他继续";
   }
 
   const preferred = lead + action;
+  if (!fragment && (mention || canReviseCopy)) {
+    const previous = messages.at(-2);
+    const priorTask = single?.task || (previous?.role === "user" ? previous.text : "");
+    const choices = canReviseCopy && !mention
+      ? copyFormats.filter(item => !item.previous.test(priorTask))
+      : starter?.alternatives || [];
+    for (const option of choices.slice(0, 2)) {
+      alternatives.push({ label: option.label, text: text + option.text });
+    }
+  }
   if (preferred.startsWith(fragment) && fragment !== preferred) return text + preferred.slice(fragment.length);
   const intro = /^(?:请你?|麻烦你?)?(让[他她它])?(?:帮我|给我|为我|我想)?\s*/.exec(fragment)!;
   if (intro[1] && !worker) return "";

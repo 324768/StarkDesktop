@@ -933,6 +933,158 @@ function* usageEvents(buffer) {
   }
 }
 
+function parseUpdates(fp, mtimeMs, pushTurn, errorEvents) {
+  const raw = fs.readFileSync(fp);
+  let sessionModel = "unknown";
+  const projectName = decodeSessionProjectName(fp);
+  for (const [li, obj] of usageEvents(raw)) {
+    const upd = obj.params?.update || obj.update || obj;
+    if (upd.sessionUpdate === "config_option_update" && Array.isArray(upd.configOptions)) {
+      const mOpt = upd.configOptions.find((c) => c.id === "model");
+      if (mOpt?.currentValue) sessionModel = String(mOpt.currentValue);
+      continue;
+    }
+    const rawTs = obj.timestamp || upd.timestamp || obj.createdAt || upd.endedAt;
+    let tsMs = mtimeMs;
+    if (typeof rawTs === "number") tsMs = rawTs > 1e12 ? rawTs : rawTs * 1000;
+    else if (typeof rawTs === "string") {
+      const p = Date.parse(rawTs);
+      if (!Number.isNaN(p)) tsMs = p;
+    }
+
+    if (upd.sessionUpdate === "tool_call_update" && upd.status === "failed") {
+      const msg =
+        typeof upd.rawOutput === "string"
+          ? upd.rawOutput
+          : upd.rawOutput?.stderr || upd.rawOutput?.error || upd.title || "Tool execution failed";
+      errorEvents.push({
+        tsMs,
+        model: sessionModel,
+        project: projectName,
+        kind: "tool",
+        source: upd.title || upd.kind || "tool",
+        message: String(msg).slice(0, 260),
+      });
+    }
+
+    if (upd.sessionUpdate !== "turn_completed") continue;
+    const promptId = upd.prompt_id || upd.promptId || upd.turnId || `${fp}:${li}`;
+    const turnErr = upd.error ? String(upd.error?.message || upd.error).slice(0, 260) : undefined;
+    if (turnErr) {
+      errorEvents.push({
+        tsMs,
+        model: upd.model || sessionModel,
+        project: projectName,
+        source: "turn",
+        message: turnErr,
+      });
+    }
+
+    // Per-model breakdown if present
+    const modelUsage = upd.modelUsage || upd.usage?.modelUsage;
+    const modelEntries =
+      modelUsage && typeof modelUsage === "object" && !Array.isArray(modelUsage)
+        ? Object.entries(modelUsage)
+        : [];
+    if (modelEntries.length > 0) {
+      for (const [mName, u] of modelEntries) {
+        if (!u || typeof u !== "object") continue;
+        const ticks = parseNumber(u.costUsdTicks);
+        pushTurn({
+          key: `${promptId}:${mName}`,
+          tsMs,
+          model: mName,
+          project: projectName,
+          input: u.inputTokens ?? u.promptTokens ?? 0,
+          output: u.outputTokens ?? u.completionTokens ?? 0,
+          cached: u.cachedReadTokens ?? u.cachedInputTokens ?? 0,
+          reasoning: u.reasoningTokens ?? 0,
+          costUsd: ticks && ticks > 0 ? ticks / 1e10 : null,
+          calls: u.modelCalls ?? u.numTurns ?? 1,
+          status: turnErr ? "error" : "success",
+          errorMsg: turnErr,
+        });
+      }
+    } else if (upd.usage && typeof upd.usage === "object") {
+      const u = upd.usage;
+      const ticks = parseNumber(u.costUsdTicks);
+      pushTurn({
+        key: `${promptId}:top`,
+        tsMs,
+        model: upd.model || u.model || sessionModel,
+        project: projectName,
+        input: u.inputTokens ?? u.promptTokens ?? 0,
+        output: u.outputTokens ?? u.completionTokens ?? 0,
+        cached: u.cachedReadTokens ?? u.cachedInputTokens ?? 0,
+        reasoning: u.reasoningTokens ?? 0,
+        costUsd: ticks && ticks > 0 ? ticks / 1e10 : null,
+        calls: u.modelCalls ?? u.numTurns ?? 1,
+        status: turnErr ? "error" : "success",
+        errorMsg: turnErr,
+      });
+    }
+  }
+}
+
+function parseHostUsage(fp, mtimeMs, pushTurn) {
+  const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+  const list = Array.isArray(parsed?.turns) ? parsed.turns : [];
+  const proj = decodeSessionProjectName(fp);
+  for (let i = 0; i < list.length; i++) {
+    const tr = list[i];
+    if (!tr || typeof tr !== "object") continue;
+    let tsMs = mtimeMs;
+    if (typeof tr.endedAt === "number") tsMs = tr.endedAt > 1e12 ? tr.endedAt : tr.endedAt * 1000;
+    else if (typeof tr.endedAt === "string") {
+      const p = Date.parse(tr.endedAt);
+      if (!Number.isNaN(p)) tsMs = p;
+    }
+    const ticks = parseNumber(tr.costUsdTicks);
+    pushTurn({
+      key: `${fp}:${tr.turnId || i}`,
+      tsMs,
+      model: tr.model || "unknown",
+      project: proj,
+      input: tr.inputTokens ?? 0,
+      output: tr.outputTokens ?? 0,
+      cached: tr.cachedReadTokens ?? tr.cachedInputTokens ?? 0,
+      reasoning: tr.reasoningTokens ?? 0,
+      costUsd: ticks && ticks > 0 ? ticks / 1e10 : null,
+      calls: tr.modelCalls ?? 1,
+      status: "success",
+    });
+  }
+}
+
+// Keep only fields used by analytics, never the conversation or stream chunks.
+// The cache is per-process and bounded by both record count and file count.
+const usageCache = new Map();
+let cachedRecords = 0;
+function evictUsageFile(fp) {
+  const previous = usageCache.get(fp);
+  if (!previous) return;
+  cachedRecords -= previous.weight;
+  usageCache.delete(fp);
+}
+
+function readUsageFile(fp, parse) {
+  const st = fs.statSync(fp);
+  const stamp = [st.ino, st.size, st.mtimeMs, st.ctimeMs].join(":");
+  const hit = usageCache.get(fp);
+  if (hit?.stamp === stamp) return hit;
+  evictUsageFile(fp);
+  const entry = { stamp, turns: [], errors: [], weight: 0 };
+  parse(fp, st.mtimeMs, turn => entry.turns.push(turn), entry.errors);
+  entry.weight = entry.turns.length + entry.errors.length;
+  if (entry.weight <= 50000) {
+    while (usageCache.size >= 2048 || cachedRecords + entry.weight > 50000)
+      evictUsageFile(usageCache.keys().next().value);
+    usageCache.set(fp, entry);
+    cachedRecords += entry.weight;
+  }
+  return entry;
+}
+
 function collectUsageStatistics(range = "30d") {
   const nowMs = Date.now();
   let cutoffMs = 0;
@@ -949,6 +1101,7 @@ function collectUsageStatistics(range = "30d") {
   const { updateFiles, usageJsonFiles } = collectGrokSessionFiles();
   const turns = [];
   const errorEvents = [];
+  let toolErrors = 0;
   const seenKeys = new Set();
 
   const pushTurn = ({ key, tsMs, model, project, input, output, cached, reasoning, costUsd, calls, status, errorMsg }) => {
@@ -981,140 +1134,21 @@ function collectUsageStatistics(range = "30d") {
     });
   };
 
-  for (const fp of updateFiles) {
-    let raw;
-    let mtimeMs = nowMs;
+  const files = new Set([...updateFiles, ...usageJsonFiles]);
+  for (const fp of usageCache.keys()) if (!files.has(fp)) evictUsageFile(fp);
+  for (const fp of files) {
+    let entry;
     try {
-      const st = fs.statSync(fp);
-      mtimeMs = st.mtimeMs;
-      raw = fs.readFileSync(fp);
+      entry = readUsageFile(fp, fp.endsWith(".jsonl") ? parseUpdates : parseHostUsage);
     } catch {
+      evictUsageFile(fp);
       continue;
     }
-    let sessionModel = "unknown";
-    const projectName = decodeSessionProjectName(fp);
-    for (const [li, obj] of usageEvents(raw)) {
-      const upd = obj.params?.update || obj.update || obj;
-      if (upd.sessionUpdate === "config_option_update" && Array.isArray(upd.configOptions)) {
-        const mOpt = upd.configOptions.find((c) => c.id === "model");
-        if (mOpt?.currentValue) sessionModel = String(mOpt.currentValue);
-        continue;
-      }
-      const rawTs = obj.timestamp || upd.timestamp || obj.createdAt || upd.endedAt;
-      let tsMs = mtimeMs;
-      if (typeof rawTs === "number") tsMs = rawTs > 1e12 ? rawTs : rawTs * 1000;
-      else if (typeof rawTs === "string") {
-        const p = Date.parse(rawTs);
-        if (!Number.isNaN(p)) tsMs = p;
-      }
-
-      if (upd.sessionUpdate === "tool_call_update" && upd.status === "failed" && tsMs >= cutoffMs) {
-        const msg =
-          typeof upd.rawOutput === "string"
-            ? upd.rawOutput
-            : upd.rawOutput?.stderr || upd.rawOutput?.error || upd.title || "Tool execution failed";
-        errorEvents.push({
-          tsMs,
-          model: sessionModel,
-          project: projectName,
-          source: upd.title || upd.kind || "tool",
-          message: String(msg).slice(0, 260),
-        });
-      }
-
-      if (upd.sessionUpdate !== "turn_completed") continue;
-      const promptId = upd.prompt_id || upd.promptId || upd.turnId || `${fp}:${li}`;
-      const turnErr = upd.error ? String(upd.error?.message || upd.error).slice(0, 260) : undefined;
-      if (turnErr && tsMs >= cutoffMs) {
-        errorEvents.push({
-          tsMs,
-          model: upd.model || sessionModel,
-          project: projectName,
-          source: "turn",
-          message: turnErr,
-        });
-      }
-
-      // Per-model breakdown if present
-      const modelUsage = upd.modelUsage || upd.usage?.modelUsage;
-      const modelEntries =
-        modelUsage && typeof modelUsage === "object" && !Array.isArray(modelUsage)
-          ? Object.entries(modelUsage)
-          : [];
-      if (modelEntries.length > 0) {
-        for (const [mName, u] of modelEntries) {
-          if (!u || typeof u !== "object") continue;
-          const ticks = parseNumber(u.costUsdTicks);
-          pushTurn({
-            key: `${promptId}:${mName}`,
-            tsMs,
-            model: mName,
-            project: projectName,
-            input: u.inputTokens ?? u.promptTokens ?? 0,
-            output: u.outputTokens ?? u.completionTokens ?? 0,
-            cached: u.cachedReadTokens ?? u.cachedInputTokens ?? 0,
-            reasoning: u.reasoningTokens ?? 0,
-            costUsd: ticks && ticks > 0 ? ticks / 1e10 : null,
-            calls: u.modelCalls ?? u.numTurns ?? 1,
-            status: turnErr ? "error" : "success",
-            errorMsg: turnErr,
-          });
-        }
-      } else if (upd.usage && typeof upd.usage === "object") {
-        const u = upd.usage;
-        const ticks = parseNumber(u.costUsdTicks);
-        pushTurn({
-          key: `${promptId}:top`,
-          tsMs,
-          model: upd.model || u.model || sessionModel,
-          project: projectName,
-          input: u.inputTokens ?? u.promptTokens ?? 0,
-          output: u.outputTokens ?? u.completionTokens ?? 0,
-          cached: u.cachedReadTokens ?? u.cachedInputTokens ?? 0,
-          reasoning: u.reasoningTokens ?? 0,
-          costUsd: ticks && ticks > 0 ? ticks / 1e10 : null,
-          calls: u.modelCalls ?? u.numTurns ?? 1,
-          status: turnErr ? "error" : "success",
-          errorMsg: turnErr,
-        });
-      }
-    }
-  }
-
-  for (const fp of usageJsonFiles) {
-    let parsed;
-    let mtimeMs = nowMs;
-    try {
-      mtimeMs = fs.statSync(fp).mtimeMs;
-      parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
-    } catch {
-      continue;
-    }
-    const list = Array.isArray(parsed?.turns) ? parsed.turns : [];
-    const proj = decodeSessionProjectName(fp);
-    for (let i = 0; i < list.length; i++) {
-      const tr = list[i];
-      if (!tr || typeof tr !== "object") continue;
-      let tsMs = mtimeMs;
-      if (typeof tr.endedAt === "number") tsMs = tr.endedAt > 1e12 ? tr.endedAt : tr.endedAt * 1000;
-      else if (typeof tr.endedAt === "string") {
-        const p = Date.parse(tr.endedAt);
-        if (!Number.isNaN(p)) tsMs = p;
-      }
-      const ticks = parseNumber(tr.costUsdTicks);
-      pushTurn({
-        key: `${fp}:${tr.turnId || i}`,
-        tsMs,
-        model: tr.model || "unknown",
-        project: proj,
-        input: tr.inputTokens ?? 0,
-        output: tr.outputTokens ?? 0,
-        cached: tr.cachedReadTokens ?? tr.cachedInputTokens ?? 0,
-        reasoning: tr.reasoningTokens ?? 0,
-        costUsd: ticks && ticks > 0 ? ticks / 1e10 : null,
-        calls: tr.modelCalls ?? 1,
-        status: "success",
-      });
+    for (const turn of entry.turns) pushTurn(turn);
+    for (const event of entry.errors) {
+      if (event.tsMs < cutoffMs) continue;
+      if (event.kind === "tool") toolErrors++;
+      errorEvents.push(event);
     }
   }
 
@@ -1214,7 +1248,7 @@ function collectUsageStatistics(range = "30d") {
       calls: totalCalls,
       successes: successCount,
       errors: errorCount,
-      toolErrors: sortedErrors.length,
+      toolErrors,
       inputTokens: totalInput,
       outputTokens: totalOutput,
       cachedTokens: totalCached,

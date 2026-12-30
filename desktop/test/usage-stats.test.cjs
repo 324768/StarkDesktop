@@ -54,3 +54,44 @@ test("an update file without a trailing LF and a host usage file both contribute
   fs.writeFileSync(file,JSON.stringify({turns:[{turnId:"b",model:"M",inputTokens:10,outputTokens:20}]}));
   assert.equal(read("all").totals.totalTokens,155);
 });
+
+test("switching ranges reuses stable files and observes append, replacement, deletion and creation", t => {
+  const {log,read} = setup(t);
+  const a=log([turn("a")]);
+  const b=log([turn("b")],"b");
+  const reader=t.mock.method(fs,"readFileSync");
+  assert.equal(read("all").totals.turns,2);
+  assert.equal(read("7d").totals.turns,2);
+  assert.equal(reader.mock.calls.filter(c=>c.arguments[0]===a).length,1);
+  fs.appendFileSync(a,"\n"+JSON.stringify(turn("c")));
+  assert.equal(read("all").totals.turns,3);
+  assert.equal(reader.mock.calls.filter(c=>c.arguments[0]===b).length,1);
+  log([turn("old",Date.now()-8*86400000)]);
+  assert.equal(read("7d").totals.turns,1);
+  assert.equal(read("all").totals.turns,2);
+  fs.unlinkSync(b);
+  assert.equal(read("all").totals.turns,1);
+  log([turn("new")],"b");
+  assert.equal(read("7d").totals.turns,1);
+});
+
+test("a rolling window expires even when no log changes", t => {
+  const {log,read} = setup(t);
+  const now = Date.now();
+  const clock = t.mock.method(Date,"now",()=>now);
+  log([turn("edge",now-7*86400000)]);
+  assert.equal(read("7d").totals.turns,1);
+  clock.mock.mockImplementation(()=>now+1);
+  assert.equal(read("7d").totals.turns,0);
+  assert.equal(read("all").totals.turns,1);
+});
+
+test("the total tool error count is independent of the display cap and turn failures", t => {
+  const {log,read} = setup(t);
+  log([...Array.from({length:73},()=>({sessionUpdate:"tool_call_update",status:"failed",title:"tool"})),
+    {sessionUpdate:"turn_completed",error:"provider",usage:{inputTokens:1}}]);
+  const stats=read("all");
+  assert.equal(stats.totals.toolErrors,73);
+  assert.equal(stats.errorEvents.length,50);
+  assert.equal(stats.totals.errors,1);
+});

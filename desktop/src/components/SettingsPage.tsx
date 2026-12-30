@@ -680,6 +680,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <p className="settings-page-subtitle">{t("S.T.A.R.K. Desktop 全局快捷键")}</p>
               {[
                 [t("新聊天"), "⌘N"],
+                [t("快速切换聊天、团队成员和群聊"), "⌘K"],
                 [t("新建窗口"), "⇧⌘N"],
                 [t("隐藏侧边栏 (⌘B)").replace(/\s*\(⌘B\)/, ""), "⌘B"],
                 [t("设置"), "⌘,"],

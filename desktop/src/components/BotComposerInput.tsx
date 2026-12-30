@@ -1,6 +1,7 @@
 import React, { useId, useLayoutEffect, useRef, useState } from "react";
 import { Users } from "lucide-react";
 import type { BotProfile } from "../types";
+import type { BotPromptAction } from "../botSuggestions";
 import { parseBotMentions } from "../botMentions.mjs";
 import { BotAvatar } from "./BotCharacter";
 
@@ -10,13 +11,14 @@ interface Props {
   placeholder: string;
   members: BotProfile[];
   suggestion: string;
+  alternatives: BotPromptAction[];
   onChange: (text: string) => void;
   onSend: () => void;
   onCancelEdit?: () => void;
 }
 
 // Keep the caret and composition state local to the selected conversation.
-export function BotComposerInput({ inputRef, value, placeholder, members, suggestion, onChange, onSend, onCancelEdit }: Props) {
+export function BotComposerInput({ inputRef, value, placeholder, members, suggestion, alternatives, onChange, onSend, onCancelEdit }: Props) {
   const listId = useId();
   const menu = useRef<HTMLDivElement>(null);
   const [composing, setComposing] = useState(false);
@@ -145,12 +147,24 @@ export function BotComposerInput({ inputRef, value, placeholder, members, sugges
         onKeyDown={handleKey}
       />
       {showSuggestion && (
-        <button type="button" className="sbot-suggestion" aria-keyshortcuts="Tab" title={suggestion}
-          onClick={() => fill(suggestion)}>
-          <span>猜我想问</span>
-          <span>{suggestion}</span>
-          <kbd>Tab</kbd>
-        </button>
+        <div className="sbot-suggestions">
+          <button type="button" className="sbot-suggestion" aria-keyshortcuts="Tab" title={suggestion}
+            onClick={() => fill(suggestion)}>
+            <span>猜我想问</span>
+            <span>{suggestion}</span>
+            <kbd>Tab</kbd>
+          </button>
+          {!!alternatives.length && (
+            <div className="sbot-quick-prompts">
+              {alternatives.map((option) => (
+                <button key={option.label} type="button" className="sbot-chip-btn" title={option.text}
+                  onClick={() => fill(option.text)}>
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       )}
     </>
   );

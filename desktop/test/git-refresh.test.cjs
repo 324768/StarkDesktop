@@ -64,6 +64,7 @@ test("non-repository and unborn repositories keep their distinct status and work
   const { child, root, init, service } = fixture(t);
   assert.equal((await service.getRepoInfo(child)).isGitRepo, false);
   assert.deepEqual(await service.listWorktrees(child), []);
+  assert.deepEqual((await service.getStatusAndDiffs(child)).files, []);
   init();
   const status = await service.getStatusAndDiffs(child);
   assert.equal(status.isGitRepo, true);
@@ -81,4 +82,100 @@ test("the bare store itself has no project worktree", async t => {
   git(["init", "--quiet", "--bare", "--template="]);
   assert.equal((await service.getRepoInfo(root)).isGitRepo, false);
   assert.deepEqual(await service.listWorktrees(root), []);
+});
+
+test("nested refresh keeps exact names and counts for both sides of the index and renames", async t => {
+  const { root, child, git, init, seed, service } = fixture(t);
+  init();
+  git(["config", "diff.relative", "true"]);
+  const names = [" 中文 名称.txt", "second.txt"];
+  if (process.platform !== "win32") names.push("line\nbreak\twith tab.txt", "name -> arrow.txt");
+  const write = (name, data) => fs.writeFileSync(path.join(root, name), data);
+  for (const name of names) write(name, "original\n");
+  write("before.txt", "stable line\n".repeat(10));
+  git(["add", "--", ...names, "before.txt"]);
+  seed();
+  for (const name of names) write(name, "replaced\n");
+  const renamed = "重命名 文档.txt";
+  git(["mv", "--", "before.txt", renamed]);
+  write(renamed, "stable line\n".repeat(10) + "added\n");
+  git(["add", "--", ...names, renamed]);
+  for (const name of names) write(name, "replaced\nadded\n");
+  const status = await service.getStatusAndDiffs(child);
+  assert.equal(status.files.length, names.length + 1);
+  for (const name of names) {
+    assert.deepEqual(status.files.find(f => f.path === name), {
+      path: name, status: "modified", staged: true, unstaged: true, untracked: false,
+      additions: 2, deletions: 1,
+    });
+  }
+  const entry = status.files.find(f => f.path === renamed);
+  assert.equal(entry.status, "renamed");
+  assert.equal(entry.additions, 1);
+  assert.equal(status.totalAdditions, 2 * names.length + 1);
+  assert.equal(status.totalDeletions, names.length);
+});
+
+test("NUL-delimited Git records preserve embedded tabs and newlines on every platform", async t => {
+  // Windows cannot create these names, so supply the exact Git wire format.
+  const { root, exec, service } = fixture(t);
+  const name = "tabs\tand\nnewlines -> data.txt";
+  exec.mock.mockImplementation((cmd, args, opts, done) => {
+    let output;
+    if (args[0] === "rev-parse") {
+      output = args.includes("--show-toplevel") ? root + "\n.git\nabcd123\n" : "main\n";
+    } else if (args[0] === "status") {
+      output = "R  " + name + "\0old\nfile.txt\0 M second\0";
+    } else {
+      output = args.includes("--cached")
+        ? "1\t2\t\0old\nfile.txt\0" + name + "\0" : "3\t4\tsecond\0";
+    }
+    done(null, output, "");
+  });
+  const status = await service.getStatusAndDiffs(root);
+  assert.deepEqual(status.files.map(f => [f.path, f.additions, f.deletions]), [[name, 1, 2], ["second", 3, 4]]);
+});
+
+test("untracked counts match on-demand patches without synchronous reads or stale results", async t => {
+  const { root, child, init, service } = fixture(t);
+  init();
+  const rows = [
+    ["empty", "", 1], ["标题 草稿.txt", "第一行\r\n第二行\n", 3],
+    ["partial", "one\ntwo", 2], ["bytes", Buffer.from([0xff, 10, 0x00]), 2],
+    ["boundary", "\n".repeat(512 * 1024), 512 * 1024 + 1],
+    ["large", "\n".repeat(512 * 1024 + 1), 1],
+  ];
+  for (const [name, text] of rows) fs.writeFileSync(path.join(root, name), text);
+  const read = t.mock.method(fs, "readFileSync");
+  const stat = t.mock.method(fs, "statSync");
+  const status = await service.getStatusAndDiffs(child);
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(stat.mock.callCount(), 0);
+  assert.equal(status.files.length, rows.length);
+  for (const [name, , count] of rows) {
+    const entry = status.files.find(f => f.path === name);
+    assert.equal(entry.untracked, true);
+    assert.equal(entry.additions, count);
+    const { patch } = await service.getFileDiff(child, name, { untracked: true });
+    assert.ok(patch.includes("@@ -0,0 +1," + count + " @@"));
+  }
+  fs.writeFileSync(path.join(root, "partial"), "changed");
+  const refreshed = await service.getStatusAndDiffs(child);
+  assert.equal(refreshed.files.find(f => f.path === "partial").additions, 1);
+});
+
+test("a linked worktree counts its own files from a nested directory", async t => {
+  const { root, parent, git, init, seed, service } = fixture(t);
+  init();
+  seed();
+  const linked = path.join(parent, "linked");
+  git(["worktree", "add", "--quiet", "--detach", linked, "HEAD"]);
+  const child = path.join(linked, "child");
+  fs.mkdirSync(child);
+  fs.writeFileSync(path.join(root, "same.txt"), "main\n");
+  fs.writeFileSync(path.join(linked, "same.txt"), "linked\nonly\n");
+  const status = await service.getStatusAndDiffs(child);
+  assert.equal(status.files[0].additions, 3);
+  const { patch } = await service.getFileDiff(child, "same.txt", { untracked: true });
+  assert.match(patch, /\+linked\n\+only/);
 });

@@ -53,6 +53,7 @@ import { getChineseEffortLabel } from "./components/PowerSlider";
 import { I18nProvider, resolveLanguageCode, translateRaw } from "./i18n";
 import { baseName, normPath } from "./projectPath";
 import { desktopModifier, nativeNewWindowShortcut } from "./desktopShortcuts";
+import { QuickSwitch } from "./components/QuickSwitch";
 import {
   AgentsView,
   AutomationsView,
@@ -145,6 +146,7 @@ export const App: React.FC = () => {
   const [effectiveTheme, setEffectiveTheme] = useState<EffectiveTheme>("light");
 
   const [appMode, setAppMode] = useState<AppMode>("stark");
+  const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
   const appModeRef = useRef<AppMode>("stark");
   appModeRef.current = appMode;
   const lastSessionByModeRef = useRef<{ stark: string | null; friday: string | null }>({
@@ -1245,6 +1247,13 @@ export const App: React.FC = () => {
         });
         return;
       }
+      if (quickSwitchOpen) {
+        if (desktopModifier(e) && e.key.toLowerCase() === "k") {
+          e.preventDefault();
+          setQuickSwitchOpen(false);
+        }
+        return;
+      }
       if (!desktopModifier(e)) return;
       const k = e.key.toLowerCase();
       if (e.shiftKey) {
@@ -1254,7 +1263,10 @@ export const App: React.FC = () => {
         }
         return;
       }
-      if (k === "b") {
+      if (k === "k" && !settingsOpen) {
+        e.preventDefault();
+        setQuickSwitchOpen(true);
+      } else if (k === "b") {
         e.preventDefault();
         setSidebarCollapsed((v) => !v);
       } else if (k === "n" && appModeRef.current !== "bot") {
@@ -1273,7 +1285,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeProject]);
+  }, [activeProject, quickSwitchOpen, settingsOpen]);
 
   const ingestSessionMetadata = (res: any) => {
     const avail = res?.models?.availableModels;
@@ -3791,6 +3803,23 @@ export const App: React.FC = () => {
 
       {isPluginOn("deepseek-balance-whale") && (
         <BalanceWhaleWidget sessionUsage={sessionUsage} contextUsed={contextUsedTokens} />
+      )}
+
+      {quickSwitchOpen && (
+        <QuickSwitch
+          team={botTeam}
+          threads={decoratedThreads}
+          onClose={() => setQuickSwitchOpen(false)}
+          onThread={thread => {
+            if (appMode === "bot") handleChangeAppMode("stark");
+            void handleSelectThread(thread);
+          }}
+          onTarget={target => {
+            if (appMode !== "bot") handleChangeAppMode("bot");
+            setActiveNav("chat");
+            setSelectedBotTarget(target);
+          }}
+        />
       )}
 
       {companionOpen && (

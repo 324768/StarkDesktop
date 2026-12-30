@@ -293,7 +293,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (desktopModifier(e) && !e.shiftKey && e.key.toLowerCase() === "u") {
+      if (desktopModifier(e) && !e.shiftKey && e.key.toLowerCase() === "u" && !document.querySelector("dialog[open]")) {
         e.preventDefault();
         window.stark.pickFiles().then((picked) => {
           if (picked.length) onAddAttachments(picked);

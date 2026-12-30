@@ -1,7 +1,7 @@
 const { randomUUID } = require("node:crypto");
 const botService = require("./bot-service.cjs");
 const { staffingRequest, assignSpecialist, followUp } = require("./chief-staffing.cjs");
-const { specialistTask } = require("./chief-routing.cjs");
+const { specialistTask, directedTasks } = require("./chief-routing.cjs");
 const { parseBotMentions, wantsChiefReview } = require("../src/botMentions.mjs");
 
 const PLAN_RULES = [
@@ -112,13 +112,13 @@ class ChiefService {
         typeof text !== "string" || !text.trim()) throw new Error("缺少对话或任务。");
     const key = scope + ":" + id;
     if (this.jobs.has(key)) throw new Error("Chief 正在处理这条对话的上一项任务。");
-    const readRoster = () => selectTeam(this.db.readTeam(this.root), scope, id);
-    const { chief, group, members, enabled } = readRoster();
+    const initial = this.db.readTeam(this.root);
+    const { chief, group, members, enabled } = selectTeam(initial, scope, id);
     const part = (group || chief).partNumber;
     const cwd = group?.cwd || chief.cwd;
     let detached = false;
     const roster = () => {
-      const now = readRoster();
+      const now = selectTeam(this.db.readTeam(this.root), scope, id);
       if ((now.group || now.chief).partNumber !== part || (now.group?.cwd || now.chief.cwd) !== cwd) {
         detached = true;
         throw new Error("对话已换段或工作目录已更改，已停止原任务。");
@@ -167,11 +167,12 @@ class ChiefService {
       mentions.targets = mentions.targets.filter(b => b.id !== chief.id);
       const named = mentions.targets.length > 0;
       const brief = addressedChief ? mentions.cleanText : text;
-      const request = enabled && !named && staffingRequest(brief);
+      const directed = enabled && !named && directedTasks(brief, members, initial.bots);
+      const request = enabled && !named && !directed && staffingRequest(brief);
       let targeted;
       let prior = "";
-      if (named) {
-        const entries = namedAssignments(mentions, text);
+      if (named || directed) {
+        const entries = directed || namedAssignments(mentions, text);
         if (entries.length === 1) {
           entries[0] = followUp(entries[0].task, history, members, entries[0].botId) || entries[0];
           prior = entries[0].prior || "";
@@ -208,7 +209,7 @@ class ChiefService {
         }
         prior = targeted.prior || "";
         message.delegation = assignments({ assignments: [targeted] }, current.members);
-      } else if (!named && enabled && (members.length || request?.roles)) {
+      } else if (!named && !directed && enabled && (members.length || request?.roles)) {
         const eligible = request?.roles ? roster().members : members;
         update("Chief 正在分析任务和成员分工");
         const input = JSON.stringify({

@@ -46,7 +46,8 @@ import { ConversationTimeline } from "./ConversationTimeline";
 import { stripMarkdownForNotification } from "../notifications/notificationUtils";
 import { useI18n } from "../i18n";
 import { parseBotMentions, wantsChiefReview } from "../botMentions.mjs";
-import { suggestBotPrompt } from "../botSuggestions";
+import { botPromptOptions } from "../botSuggestions";
+import { shortcut } from "../desktopShortcuts";
 import { BotComposerInput } from "./BotComposerInput";
 
 const DEEPSEEK_BOT_ID = "deepseek-bot";
@@ -606,7 +607,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
   }, [updateMessage]);
 
   const currentMessages = ledgerByKey[chatKey] || [];
-  const suggestion = suggestBotPrompt({
+  const { suggestion, alternatives } = botPromptOptions({
     text: composerText, messages: currentMessages, bot: activeBot, group: activeGroup, members: roster,
   });
   const lastReply = currentMessages.at(-1);
@@ -1086,7 +1087,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
                 className="icon-btn sidebar-toggle-btn"
                 style={{ flexShrink: 0 }}
                 onClick={onExpandSidebar}
-                title={t("展开侧边栏 (⌘B)")}
+                title={shortcut(t("展开侧边栏 (⌘B)"))}
               >
                 <CodexSidebarToggleIcon size={19} />
               </button>
@@ -1335,6 +1336,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
               value={composerText}
               members={mentionMembers}
               suggestion={suggestion}
+              alternatives={alternatives}
               onChange={setComposerText}
               onSend={handleSend}
               onCancelEdit={draft?.editing ? finishDraft : undefined}

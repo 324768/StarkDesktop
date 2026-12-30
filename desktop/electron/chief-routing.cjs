@@ -49,4 +49,69 @@ function specialistTask(text, members) {
   if (matching.length === 1) return { botId: matching[0].id, task };
 }
 
-module.exports = { inspectBrief, hasSkill, specialistTask };
+const command = /^(?:(?:请|麻烦|帮我|替我)\s*)?(?:整理|核对|复核|检查|查看|看看|查找|查阅|搜索|查询|调研|审核|分析|统计|汇总|计算|比较|解释|总结|起草|写|拟|想|设计|提出|给我|给出|给|推荐|修改|优化|润色|修复|实现|开发|测试|翻译)/;
+const ambiguous = "无法唯一确定当前对话的负责人，请核对成员名称或使用 @ 点名。";
+
+// Parse a complete instruction, never search for names inside the body. All
+// clauses must be understood before a single worker can receive any text.
+function directedTasks(text, members, roster) {
+  let rest = text.trim().replace(/^[@＠]chief[\s，,：:]+/i, "").replace(/[。！!]$/, "");
+  if (!rest || rest.length > 400 || /[@＠。！？?!“”「」‘’"'\x60]|[吗呢]$/.test(rest) ||
+      /如果|假如|是否|什么|为何|为什么|怎么|哪些|是谁|这句话|不要|不用|别让|不必|亲自/.test(rest) ||
+      /先|然后|之后|发布|发送|发给|提交|删除|部署|转给|执行|(?:再|后|并|和)(?:让|交给|请|叫)/.test(rest)) return;
+
+  // Check all names for collisions, but only public members in this chat are
+  // eligible. A hidden longer name must not be read as a shorter public one.
+  const names = roster.filter(m => m.name?.trim())
+    .map(m => ({ id: m.id, name: m.name.trim().toLowerCase() }))
+    .sort((a, b) => b.name.length - a.name.length);
+  const takeName = () => {
+    const start = rest.toLowerCase();
+    const match = names.find(m => start.startsWith(m.name));
+    if (!match) return;
+    rest = rest.slice(match.name.length).trimStart();
+    const eligible = members.some(m => m.id === match.id && !m.isPrivate);
+    return eligible && !names.some(m => m.id !== match.id && m.name === match.name) ? match.id : null;
+  };
+  const entries = [];
+  let addressed = false;
+  while (rest) {
+    const intro = /^(?:这次|这项任务|这件事)?\s*(?:请|麻烦)?\s*(?:让|叫|交给|由)?\s*/.exec(rest)[0];
+    rest = rest.slice(intro.length);
+    const first = takeName();
+    if (first === undefined) {
+      if (entries.length && /让|叫|交给|由/.test(intro)) throw new Error(ambiguous);
+      return;
+    }
+    const ids = [first];
+    while (/^(?:和|以及|、|与)/.test(rest)) {
+      rest = rest.replace(/^(?:和|以及|、|与)\s*/, "");
+      const next = takeName();
+      if (next === undefined) throw new Error(ambiguous);
+      ids.push(next);
+    }
+    const separator = /^(?:[：:，,]\s*)?(?:负责|来)?\s*/.exec(rest)[0];
+    rest = rest.slice(separator.length);
+    if (ids.length > 1) {
+      if (!/^各(?:自)?(?:给|写|提|想|推荐)/.test(rest)) return;
+      rest = rest.replace(/^各(?:自)?/, "");
+    }
+    const [clause] = rest.split(/[，,；;\n]/, 1);
+    const task = clause.trim();
+    const verb = command.exec(task)?.[0];
+    const lower = task.toLowerCase();
+    if (!verb || task.length === verb.length || /^(?:过|了|的|得|完|着)/.test(task.slice(verb.length)) ||
+        members.some(m => m.name && lower.includes(m.name.toLowerCase()))) return;
+    if (ids.includes(null)) throw new Error(ambiguous);
+    for (const botId of ids) {
+      if (entries.some(item => item.botId === botId)) return;
+      entries.push({ botId, task });
+    }
+    addressed ||= !!intro || !!separator || /^帮我/.test(task);
+    rest = rest.slice(clause.length + 1).trimStart();
+  }
+  // A bare "小林分析…" may be a report rather than a command.
+  if (addressed || entries.length > 1) return entries;
+}
+
+module.exports = { inspectBrief, hasSkill, specialistTask, directedTasks };

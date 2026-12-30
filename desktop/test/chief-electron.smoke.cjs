@@ -220,6 +220,18 @@ async function checkTeam(page, fixture, app) {
     await page.locator(".mode-switch-option").filter({ hasText: "F.R.I.D.A.Y" }).click();
   }
   const select = name => page.locator(".sbot-roster-item").filter({ hasText: name }).click();
+  await page.keyboard.press("Control+k");
+  const quick = page.locator("dialog.quick-switch");
+  await quick.waitFor();
+  assert.ok(!(await quick.innerText()).includes(sentinel));
+  await quick.locator("input").fill("Analyst");
+  await quick.locator("input").press("Enter");
+  await quick.waitFor({ state: "hidden" });
+  await page.locator(".sbot-roster-item.active").filter({hasText:"Analyst"}).waitFor();
+  await page.keyboard.press("Control+k");
+  await quick.locator("input").press("Escape");
+  await quick.waitFor({ state: "hidden" });
+  console.log("Ctrl+K opened a public member, Escape closed without switching");
   const send = async instruction => {
     const textarea = page.locator(".sbot-composer-textarea");
     await textarea.fill(instruction);

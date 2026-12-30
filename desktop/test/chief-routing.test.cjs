@@ -15,7 +15,7 @@ const previous = (id, result = "SAMPLE_DRAFT") => ({
   delegation: [{ botId: id, task: "原任务", result, status: "done" }],
 });
 
-async function run(text, { bots = roster, history = [] } = {}) {
+async function run(text, { bots = roster, history = [], clarify = false } = {}) {
   const turns = [], plans = [];
   const db = {
     readTeam: () => ({ bots, groups: [] }),
@@ -29,7 +29,10 @@ async function run(text, { bots = roster, history = [] } = {}) {
     turn: async opts => { turns.push(opts); return "回复 " + opts.botName; },
   });
   const { message } = await service.run({ scope: "bot", id: "chief", text });
-  assert.equal(message.error, undefined, text);
+  if (clarify) {
+    assert.ok(message.error, text);
+    assert.equal(turns.length + plans.length, 0, text);
+  } else assert.equal(message.error, undefined, text);
   return { message, turns, plans };
 }
 
@@ -75,4 +78,63 @@ test("a different domain overrides an incidental revision verb without sharing t
   assert.doesNotMatch(turns[0].text, /SAMPLE_DRAFT/);
   const staffed = [{ role: "bot", botId: "chief", text: "已分配", staffedBotId: "writer" }];
   assert.equal((await run("帮我编写提取标题的程序", { history: staffed })).plans.length, 1);
+});
+
+test("a command can address a unique member naturally, including a spaced name", async () => {
+  const bots = [...roster, { id: "art", name: "Design Team", role: "设计师" }];
+  for (const [text, id, expected] of [
+    ["请让小夏整理退货清单", "data", "整理退货清单"],
+    ["交给小周：看看这个问题", "coder", "看看这个问题"],
+    ["Writer，帮我起草一份说明", "writer", "帮我起草一份说明"],
+    ["这次由阿文负责整理原始资料", "research", "整理原始资料"],
+    ["让 design team 设计两版主图", "art", "设计两版主图"],
+  ]) {
+    const { message, plans, turns } = await run(text, { bots });
+    assert.equal(message.botId, id, text);
+    assert.equal(plans.length, 0);
+    assert.equal(turns[0].text, "[CHIEF_ASSIGNMENT]\n" + expected);
+  }
+});
+
+test("only clear independent briefs or an explicit common brief go to multiple people", async () => {
+  const split = await run("小夏核对金额，阿文查找出处；请小周查看日志");
+  assert.deepEqual(split.message.delegation.map(d => [d.name, d.task]), [
+    ["小夏", "核对金额"], ["阿文", "查找出处"], ["小周", "查看日志"],
+  ]);
+  assert.equal(split.plans.length, 0);
+  assert.equal(split.turns.at(-1).botName, "Chief");
+  const shared = await run("请小周、阿文各提出一条建议");
+  assert.deepEqual(shared.message.delegation.map(d => d.task), ["提出一条建议", "提出一条建议"]);
+});
+
+test("names inside questions, reports, negations or conditional instructions are not addresses", async () => {
+  for (const text of [
+    "上次小周修复了哪个问题？", "阿文整理的清单在哪里", "请解释“让阿文查询价格”",
+    "假如让小周查看日志，会发生什么", "请让小夏整理报表这句话合适吗",
+    "小夏写过文案，阿文查过资料", "小夏，先不要统计退款", "请让阿文整理完材料后交给小周检查",
+    "让小夏和阿文分别统计和核对", "小夏整理清单，等核对完再发给客户",
+    "请阿文整理材料，阿文再写一份报告", "请让小夏整理表格，另一个人复核",
+    "让小夏统计订单是什么意思", "小夏，分析报告写得怎么样", "请小周检查表格并让别人复核",
+    "如果可以的话让阿文写两句", "让小夏整理数据后发给客户",
+  ]) {
+    const { turns, plans } = await run(text);
+    assert.equal(plans.length, 1, text);
+    assert.deepEqual(turns.map(t => t.botName), ["Chief"]);
+  }
+  const bots = roster.map(b => b.isMain ? { ...b, autoDelegate: false } : b);
+  const { turns } = await run("请让小夏核对价格", { bots });
+  assert.deepEqual(turns.map(t => t.botName), ["Chief"]);
+});
+
+test("do not guess an ambiguous name or partially dispatch an invalid list", async () => {
+  for (const isPrivate of [false, true]) {
+    const bots = [...roster, { id: "other", name: "小夏", role: "财务", isPrivate }];
+    const { message } = await run("让小夏核对金额", { bots, clarify: true });
+    assert.doesNotMatch(message.error, /私密|财务|other/);
+  }
+  const bots = [...roster, { id: "private", name: "小周助理", role: "顾问", isPrivate: true }];
+  await run("小夏整理表格，让小周助理核对账目", { bots, clarify: true });
+  await run("让小夏整理销售额，让小王核对库存", { bots, clarify: true });
+  const { message } = await run("请让小周助理核对金额", { bots, clarify: true });
+  assert.doesNotMatch(message.error, /私密|顾问|private/);
 });

@@ -74,18 +74,41 @@ async function getRepoInfo(cwd) {
 
 function parseNumstat(output) {
   const map = new Map();
-  for (const line of output.split("\n")) {
-    if (!line.trim()) continue;
-    const parts = line.split("\t");
-    if (parts.length >= 3) {
-      const add = parts[0] === "-" ? 0 : parseInt(parts[0], 10) || 0;
-      const del = parts[1] === "-" ? 0 : parseInt(parts[1], 10) || 0;
-      const filePath = parts.slice(2).join("\t");
-      const prev = map.get(filePath) || { additions: 0, deletions: 0 };
-      map.set(filePath, { additions: prev.additions + add, deletions: prev.deletions + del });
+  const entries = output.split("\0");
+  for (let i = 0; i < entries.length; i++) {
+    const parts = entries[i].split("\t");
+    if (parts.length < 3) continue;
+    // --numstat -z emits an empty path followed by old and new names on rename.
+    let filePath = parts.slice(2).join("\t");
+    if (!filePath) {
+      i += 2;
+      filePath = entries[i];
     }
+    if (!filePath) continue;
+    const prev = map.get(filePath) || { additions: 0, deletions: 0 };
+    prev.additions += Number(parts[0]) || 0;
+    prev.deletions += Number(parts[1]) || 0;
+    map.set(filePath, prev);
   }
   return map;
+}
+
+const UNTRACKED_LIMIT = 512 * 1024;
+
+async function countUntrackedLines(root, relPath) {
+  try {
+    const abs = path.join(root, relPath);
+    const stat = await fs.promises.stat(abs);
+    if (!stat.isFile()) return 0;
+    if (stat.size > UNTRACKED_LIMIT) return 1;
+    const bytes = await fs.promises.readFile(abs);
+    // Match buildUntrackedPatch's split("\n") without allocating a string or patch.
+    let count = 1;
+    for (let i = 0; i < bytes.length; i++) if (bytes[i] === 10) count++;
+    return count;
+  } catch {
+    return 0;
+  }
 }
 
 function buildUntrackedPatch(root, relPath) {
@@ -93,7 +116,7 @@ function buildUntrackedPatch(root, relPath) {
     const abs = path.join(root, relPath);
     const stat = fs.statSync(abs);
     if (!stat.isFile()) return { patch: "", additions: 0 };
-    if (stat.size > 512 * 1024) {
+    if (stat.size > UNTRACKED_LIMIT) {
       return { patch: `--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1,1 @@\n+[Binary or large file: ${stat.size} bytes]\n`, additions: 1 };
     }
     const content = fs.readFileSync(abs, "utf8");
@@ -109,33 +132,32 @@ function buildUntrackedPatch(root, relPath) {
 }
 
 async function getStatusAndDiffs(cwd) {
-  const info = await getRepoInfo(cwd);
+  // Porcelain paths are root-relative. Request the same from diff so all
+  // queries can start together, including when cwd is a nested directory.
+  const [info, statusRes, unstagedStatsRes, stagedStatsRes] = await Promise.all([
+    getRepoInfo(cwd),
+    runGit(cwd, ["status", "--porcelain=v1", "-z", "-uall"]).catch(err => err),
+    runGit(cwd, ["diff", "--numstat", "--no-relative", "-z"]).catch(() => ({ stdout: "" })),
+    runGit(cwd, ["diff", "--cached", "--numstat", "--no-relative", "-z"]).catch(() => ({ stdout: "" })),
+  ]);
   if (!info.isGitRepo) {
     return { ...info, files: [], totalAdditions: 0, totalDeletions: 0 };
   }
-  const root = info.root;
-
-  const [statusRes, unstagedStatsRes, stagedStatsRes] = await Promise.all([
-    runGit(root, ["status", "--porcelain=v1", "-uall"]),
-    runGit(root, ["diff", "--numstat"]).catch(() => ({ stdout: "" })),
-    runGit(root, ["diff", "--cached", "--numstat"]).catch(() => ({ stdout: "" })),
-  ]);
+  if (statusRes instanceof Error) throw statusRes;
 
   const unstagedStats = parseNumstat(unstagedStatsRes.stdout);
   const stagedStats = parseNumstat(stagedStatsRes.stdout);
 
   const files = [];
-  for (const rawLine of statusRes.stdout.split("\n")) {
+  const entries = statusRes.stdout.split("\0");
+  for (let i = 0; i < entries.length; i++) {
+    const rawLine = entries[i];
     if (!rawLine || rawLine.length < 4) continue;
     const x = rawLine[0];
     const y = rawLine[1];
-    let filePath = rawLine.slice(3).trim();
-    if (filePath.includes(" -> ")) {
-      filePath = filePath.split(" -> ").pop().trim();
-    }
-    if (filePath.startsWith('"') && filePath.endsWith('"')) {
-      filePath = filePath.slice(1, -1);
-    }
+    const filePath = rawLine.slice(3);
+    // Porcelain -z places the source name after the destination.
+    if (/[RC]/.test(x + y)) i++;
 
     const isUntracked = x === "?" && y === "?";
     const staged = !isUntracked && x !== " ";
@@ -149,13 +171,6 @@ async function getStatusAndDiffs(cwd) {
 
     const stA = stagedStats.get(filePath) || { additions: 0, deletions: 0 };
     const stU = unstagedStats.get(filePath) || { additions: 0, deletions: 0 };
-    let additions = stA.additions + stU.additions;
-    let deletions = stA.deletions + stU.deletions;
-
-    if (isUntracked) {
-      const synth = buildUntrackedPatch(root, filePath);
-      additions = synth.additions;
-    }
 
     files.push({
       path: filePath,
@@ -163,9 +178,18 @@ async function getStatusAndDiffs(cwd) {
       staged,
       unstaged,
       untracked: isUntracked,
-      additions,
-      deletions,
+      additions: stA.additions + stU.additions,
+      deletions: stA.deletions + stU.deletions,
     });
+  }
+
+  // Bound file descriptors and memory when a generated directory is untracked.
+  const pending = files.filter(f => f.untracked);
+  const batchSize = 16;
+  for (let i = 0; i < pending.length; i += batchSize) {
+    await Promise.all(pending.slice(i, i + batchSize).map(async f => {
+      f.additions = await countUntrackedLines(info.root, f.path);
+    }));
   }
 
   let totalAdditions = 0;

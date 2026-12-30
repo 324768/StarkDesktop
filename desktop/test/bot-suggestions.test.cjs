@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { suggestBotPrompt } = require("../src/botSuggestions.ts");
+const { suggestBotPrompt, botPromptOptions } = require("../src/botSuggestions.ts");
 
 const chief = { id: "chief", name: "Chief", isMain: true };
 const writer = { id: "w", name: "文案高手", role: "营销文案策划与撰写" };
@@ -165,4 +165,38 @@ test("length and voiceover completions require a successful writing exchange", (
   }
   assert.equal(ask("改成60秒口播稿", options), "");
   assert.equal(ask("改成6", { bot: analyst, messages: [completed] }), "");
+});
+
+const quick = (text, options = {}) =>
+  botPromptOptions({ text, bot: chief, group: null, members, messages: [], ...options }).alternatives;
+
+test("complete mentions offer at most two editable options that retain the exact recipient", () => {
+  for (const [prefix, topic] of [["＠文案高手  ", /选题|标题/], ["@数据分析师 ", /口径|数据/]]) {
+    const choices = quick(prefix);
+    assert.equal(choices.length, 2);
+    for (const choice of choices) {
+      assert.ok(choice.text.startsWith(prefix));
+      assert.match(choice.text, topic);
+    }
+  }
+  assert.deepEqual(quick("@文案高手 具体需求"), []);
+  assert.deepEqual(quick("@文案高手 @数据分析师 "), []);
+  assert.deepEqual(quick("@文案高手 ", { bot: null, group: { ...group, memberIds: ["chief"] } }), []);
+  assert.deepEqual(quick("@文案高手 ", { members: [chief, { ...writer, isPrivate: true }] }), []);
+  const broad = { ...writer, name: "通用助手", role: "中文写作、分析与编程" };
+  assert.deepEqual(quick("@通用助手 ", { members: [chief, broad] }), []);
+});
+
+test("follow-up choices require the previous visible answer and avoid repeating the same format", () => {
+  assert.match(quick("", { messages: [completed] })[0].text, /口播/);
+  const voice = { ...completed, delegation: [{ ...completed.delegation[0], task: "改成60秒口播稿" }] };
+  const choices = quick("", { messages: [voice] });
+  assert.match(choices[0].text, /字以内/);
+  assert.ok(choices.every(c => !c.text.includes("口播")));
+  for (const messages of [[{ ...completed, error: "失败" }], [completed, { role: "part-divider" }], [{ ...completed, streaming: true }]]) {
+    assert.deepEqual(quick("", { messages }), []);
+  }
+  assert.deepEqual(quick("", { messages: [completed], members: [chief] }), []);
+  assert.deepEqual(quick("", { messages: [completed], bot: { ...chief, autoDelegate: false } }), []);
+  assert.deepEqual(quick("改成", { messages: [completed] }), []);
 });
