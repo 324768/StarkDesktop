@@ -473,6 +473,8 @@ export interface SkydiveConfig {
   customInstructions: string;
   typeWhileWorking: "automatic" | "always" | "never";
   autoUpdate: boolean;
+  autoApproveConfirm?: boolean;
+  cursorFollowInIdle?: boolean;
   dockIconId?: string;
   customDockIcons?: CustomDockIcon[];
 }
@@ -1641,6 +1643,7 @@ declare global {
       skydiveInstallUpdate: () => Promise<{ ok: boolean } & FreefallEngineStatus>;
       skydiveRunTask: (text: string) => Promise<{ ok: boolean; pid?: number; notInstalled?: boolean; error?: string }>;
       skydiveConfirmResponse: (allow: boolean) => Promise<{ ok: boolean }>;
+      skydiveSetFocusable?: (enabled: boolean) => Promise<{ ok: boolean }>;
       skydiveStopTask: () => Promise<{ ok: boolean; stopped?: boolean }>;
       skydiveClearMemory: () => Promise<{ ok: boolean; cleared: number }>;
       skydiveOpenFreefallApp: () => Promise<{ ok: boolean; error?: string }>;
@@ -1687,7 +1690,7 @@ declare global {
       onSkydiveStatus: (cb: (payload: SkydiveStatusPayload) => void) => () => void;
       onSkydiveConfigUpdated: (cb: (cfg: Partial<SkydiveConfig>) => void) => () => void;
       onSkydiveUpdateProgress: (cb: (prog: { stage: string; message: string }) => void) => () => void;
-      onSkydiveTaskEvent: (cb: (ev: { type: "log" | "say" | "confirm" | "exit"; stream?: string; line?: string; text?: string; prompt?: string; code?: number; error?: string; errorKind?: string; reply?: string; summary?: string }) => void) => () => void;
+      onSkydiveTaskEvent: (cb: (ev: { type: "log" | "step" | "say" | "confirm" | "cursor-state" | "exit"; state?: string; status?: string; step?: string; stream?: string; line?: string; text?: string; prompt?: string; code?: number; error?: string; errorKind?: string; reply?: string; summary?: string }) => void) => () => void;
     };
   }
 }

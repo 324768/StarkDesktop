@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
   Check,
   Copy,
   Crop,
@@ -34,6 +35,8 @@ import { useI18n } from "../i18n";
 interface ProfilePageProps {
   sidebarCollapsed: boolean;
   onExpandSidebar: () => void;
+  backLabel?: string;
+  onBackToMode?: () => void;
   profile: UserProfile;
   logoSeries?: LogoSeries;
   authInfo: AuthInfo | null;
@@ -99,6 +102,8 @@ function baseName(p: string): string {
 export const ProfilePage: React.FC<ProfilePageProps> = ({
   sidebarCollapsed,
   onExpandSidebar,
+  backLabel,
+  onBackToMode,
   profile,
   logoSeries = "si",
   authInfo,
@@ -433,6 +438,17 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               title="显示侧边栏 (⌘B)"
             >
               <CodexSidebarToggleIcon size={19} />
+            </button>
+          )}
+          {onBackToMode && (
+            <button
+              type="button"
+              className="profile-action-btn"
+              onClick={onBackToMode}
+              title={t("返回工作模式")}
+            >
+              <ArrowLeft size={14} />
+              <span>{backLabel ? `${t("返回")} ${backLabel}` : t("返回应用")}</span>
             </button>
           )}
           <div className="profile-search-pill">

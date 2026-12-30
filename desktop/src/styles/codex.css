@@ -3245,7 +3245,7 @@ body.mini-companion-body #root {
   background: rgba(255, 255, 255, 0.96);
   border: 1px solid rgba(0, 0, 0, 0.06);
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.05);
-  max-width: 286px;
+  max-width: 318px;
 }
 
 [data-theme="dark"] .skydive-overlay-pill {
@@ -3261,10 +3261,14 @@ body.mini-companion-body #root {
   font-weight: 500;
   cursor: pointer;
   padding: 2px 2px;
-  max-width: 210px;
+  max-width: 248px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.skydive-pill-label-btn.is-error {
+  color: #dc2626;
 }
 
 .skydive-pill-stop-btn {
@@ -3324,24 +3328,6 @@ body.mini-companion-body #root {
 
 .skydive-overlay-install-card.warn {
   border-color: rgba(217, 119, 6, 0.35);
-}
-
-.skydive-overlay-install-card.error {
-  border-color: rgba(220, 38, 38, 0.32);
-  color: #b91c1c;
-}
-
-.skydive-overlay-install-card.reply {
-  border-color: rgba(37, 99, 235, 0.24);
-  color: var(--text-primary);
-}
-
-.skydive-overlay-reply-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
 }
 
 .skydive-overlay-err-text {

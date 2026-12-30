@@ -12,9 +12,19 @@ export const SkydiveOverlayWindow: React.FC = () => {
   const [installing, setInstalling] = useState(false);
   const [errorNote, setErrorNote] = useState<string>("");
   const [errorKind, setErrorKind] = useState<string | null>(null);
-  const [replyText, setReplyText] = useState<string>("");
   const [confirmPrompt, setConfirmPrompt] = useState<string>("");
   const [cfg, setCfg] = useState<Partial<SkydiveConfig>>({ typeWhileWorking: "automatic" });
+
+  const enterTypingMode = useCallback(() => {
+    setTypingMode(true);
+    window.stark.skydiveSetFocusable?.(true).catch(() => {});
+    setTimeout(() => inputRef.current?.focus(), 35);
+  }, []);
+
+  const exitTypingMode = useCallback(() => {
+    setTypingMode(false);
+    window.stark.skydiveSetFocusable?.(false).catch(() => {});
+  }, []);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const recogRef = useRef<any>(null);
@@ -57,12 +67,11 @@ export const SkydiveOverlayWindow: React.FC = () => {
       stopVoice();
       setErrorNote("");
       setErrorKind(null);
-      setReplyText("");
       setConfirmPrompt("");
       setDraft("");
-      setTypingMode(false);
+      exitTypingMode();
       setPhase("working");
-      setStatusLabel(clean.slice(0, 26));
+      setStatusLabel("正在思考...");
 
       const res = await window.stark.skydiveRunTask(clean);
       if (!res?.ok) {
@@ -73,7 +82,7 @@ export const SkydiveOverlayWindow: React.FC = () => {
           setErrorKind("not_installed");
         } else {
           setPhase("idle");
-          setStatusLabel("Listening");
+          setStatusLabel(res?.error || "执行失败");
           setErrorNote(res?.error || "执行失败");
           setErrorKind("runtime");
         }
@@ -147,42 +156,44 @@ export const SkydiveOverlayWindow: React.FC = () => {
       setCfg((prev) => ({ ...prev, ...(next || {}) }));
     });
     const u3 = window.stark.onSkydiveTaskEvent?.((ev) => {
-      if (ev?.type === "say" && ev.text) {
-        setReplyText(ev.text);
+      if (ev?.type === "cursor-state") {
+        // Handled natively by FreediveDropCursor
+      } else if (ev?.type === "step") {
+        setPhase("working");
+        if (ev.status) setStatusLabel(ev.status);
+      } else if (ev?.type === "say" && ev.text) {
+        setStatusLabel(String(ev.text).slice(0, 26));
       } else if (ev?.type === "confirm" && ev.prompt) {
         setConfirmPrompt(ev.prompt);
-        setStatusLabel("需要确认");
-      } else if (ev?.type === "log" && ev.line) {
-        const cleaned = ev.line.replace(/^\[\s*[\d.]+\]\s*/, "").trim();
-        if (
-          cleaned &&
-          !/^\d+\.\d+\s+|^Per-action clocks|^---|^capture:|^log:|^note:|^earlier unfinished|^#\s+command|^provider=|^freefall\s|^result:/i.test(
-            cleaned
-          )
-        ) {
-          setPhase("working");
-          setStatusLabel(cleaned.slice(0, 26));
-        }
+        setStatusLabel("等待确认");
       } else if (ev?.type === "exit") {
         setConfirmPrompt("");
         if (ev.error) {
           setPhase("idle");
-          setStatusLabel("执行受阻");
+          const shortErr = String(ev.error).split(/[（(]/)[0].trim().slice(0, 24) || "执行受阻";
+          setStatusLabel(shortErr);
           setErrorNote(ev.error);
           setErrorKind(ev.errorKind || "runtime");
           refreshEngineStatus();
+          if (doneResetTimerRef.current) window.clearTimeout(doneResetTimerRef.current);
+          doneResetTimerRef.current = window.setTimeout(() => {
+            setErrorNote("");
+            setErrorKind((prev) =>
+              prev === "screen_permission" || prev === "accessibility_permission" ? prev : null
+            );
+            setStatusLabel("Listening");
+          }, 4200);
         } else {
           setPhase("listening");
-          setStatusLabel("已完成");
+          const doneLabel =
+            ev.reply && ev.reply !== "已完成" ? String(ev.reply).slice(0, 24) : "已完成";
+          setStatusLabel(doneLabel);
           setErrorNote("");
           setErrorKind(null);
-          if (ev.reply && ev.reply !== "已完成") {
-            setReplyText(ev.reply);
-          }
           if (doneResetTimerRef.current) window.clearTimeout(doneResetTimerRef.current);
           doneResetTimerRef.current = window.setTimeout(() => {
             setStatusLabel("Listening");
-          }, 2200);
+          }, 2600);
         }
       }
     });
@@ -210,7 +221,7 @@ export const SkydiveOverlayWindow: React.FC = () => {
           window.stark.skydiveToggle(false);
         } else {
           lastEscRef.current = now;
-          setTypingMode(false);
+          exitTypingMode();
         }
       } else if (
         !typingMode &&
@@ -220,9 +231,8 @@ export const SkydiveOverlayWindow: React.FC = () => {
         !e.ctrlKey &&
         !e.altKey
       ) {
-        setTypingMode(true);
+        enterTypingMode();
         setDraft(e.key);
-        setTimeout(() => inputRef.current?.focus(), 20);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -237,7 +247,7 @@ export const SkydiveOverlayWindow: React.FC = () => {
       u3?.();
       u4?.();
     };
-  }, [startVoice, stopVoice, refreshEngineStatus, typingMode, cfg.typeWhileWorking]);
+  }, [startVoice, stopVoice, refreshEngineStatus, enterTypingMode, exitTypingMode, typingMode, cfg.typeWhileWorking]);
 
   const handleDragMouseDown = async (e: React.MouseEvent) => {
     if (e.button !== 0) return;
@@ -300,8 +310,8 @@ export const SkydiveOverlayWindow: React.FC = () => {
         className="skydive-overlay-orb-hit"
         onClick={() => {
           if (phase === "working") return;
-          setTypingMode((v) => !v);
-          setTimeout(() => inputRef.current?.focus(), 30);
+          if (typingMode) exitTypingMode();
+          else enterTypingMode();
         }}
       >
         <SkydiveGlowingOrb size={62} state={phase} />
@@ -338,10 +348,14 @@ export const SkydiveOverlayWindow: React.FC = () => {
           <>
             <button
               type="button"
-              className="skydive-pill-label-btn"
+              className={`skydive-pill-label-btn${errorNote ? " is-error" : ""}`}
+              title={errorNote || statusLabel}
               onClick={() => {
-                setTypingMode(true);
-                setTimeout(() => inputRef.current?.focus(), 30);
+                setErrorNote("");
+                setErrorKind((prev) =>
+                  prev === "screen_permission" || prev === "accessibility_permission" ? prev : null
+                );
+                enterTypingMode();
               }}
             >
               {statusLabel}
@@ -358,7 +372,7 @@ export const SkydiveOverlayWindow: React.FC = () => {
         )}
       </div>
 
-      {/* Actionable Status / Permission / Error Card (NEVER silently hidden!) */}
+      {/* Only show an interactive card below the capsule when a button click is strictly needed */}
       {engine && !engine.installed ? (
         <div className="skydive-overlay-install-card">
           <span>{errorNote || "需安装开源 Freefall 引擎以操控桌面"}</span>
@@ -425,38 +439,6 @@ export const SkydiveOverlayWindow: React.FC = () => {
               <X size={12} />
             </button>
           </div>
-        </div>
-      ) : errorNote ? (
-        <div className="skydive-overlay-install-card error">
-          <span className="skydive-overlay-err-text" title={errorNote}>
-            {errorNote}
-          </span>
-          <button
-            type="button"
-            className="skydive-overlay-dismiss-btn"
-            onClick={() => {
-              setErrorNote("");
-              setErrorKind(null);
-              setStatusLabel("Listening");
-            }}
-            aria-label="关闭提示"
-          >
-            <X size={12} />
-          </button>
-        </div>
-      ) : replyText ? (
-        <div className="skydive-overlay-install-card reply">
-          <span className="skydive-overlay-reply-text" title={replyText}>
-            {replyText}
-          </span>
-          <button
-            type="button"
-            className="skydive-overlay-dismiss-btn"
-            onClick={() => setReplyText("")}
-            aria-label="关闭回复"
-          >
-            <X size={12} />
-          </button>
         </div>
       ) : null}
     </div>

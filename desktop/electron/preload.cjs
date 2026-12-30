@@ -222,6 +222,7 @@ contextBridge.exposeInMainWorld("stark", {
   skydiveInstallUpdate: () => ipcRenderer.invoke("skydive:install-update"),
   skydiveRunTask: (text) => ipcRenderer.invoke("skydive:run-task", text),
   skydiveConfirmResponse: (allow) => ipcRenderer.invoke("skydive:confirm-response", allow),
+  skydiveSetFocusable: (enabled) => ipcRenderer.invoke("skydive:set-focusable", enabled),
   skydiveStopTask: () => ipcRenderer.invoke("skydive:stop-task"),
   skydiveClearMemory: () => ipcRenderer.invoke("skydive:clear-memory"),
   skydiveOpenFreefallApp: () => ipcRenderer.invoke("skydive:open-freefall-app"),

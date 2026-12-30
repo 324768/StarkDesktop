@@ -644,6 +644,106 @@ function extractSayAndDone(allLogs) {
   return { lastSay, lastDone };
 }
 
+function humanizeFreefallLine(rawLine) {
+  const cleaned = String(rawLine || "")
+    .replace(/^\[\s*[\d.]+\]\s*/, "")
+    .trim();
+  if (!cleaned) return null;
+  // Drop raw JSON objects, debug timing tables, and internal telemetry
+  if (
+    cleaned.startsWith("{") ||
+    cleaned.startsWith("[confirm]") ||
+    /^\d+\.\d+\s+|^cmd\s+\d|^SKIPPED\b|^Per-action clocks|^---|^capture:|^log:|^note:|^earlier unfinished|^#\s+command|^provider=|^freefall\s|^result:|^gate:|^obs=|^inf=|^line=|^disp=|^net=|^app=|^fb=|^input tap|^Share whole screen|^total\s+/i.test(
+      cleaned
+    )
+  ) {
+    return null;
+  }
+  const turnM = cleaned.match(/^turn\s+(\d+)\b/i);
+  if (turnM) {
+    return { status: "正在观察屏幕...", step: `第 ${turnM[1]} 步 · 正在观察当前屏幕画面` };
+  }
+  if (/^task:/i.test(cleaned)) {
+    return { status: "正在理解指令...", step: "理解任务目标并规划步骤" };
+  }
+  const openM = cleaned.match(/^open\s+(.+)$/i);
+  if (openM) {
+    const appName = unquoteFreefallArg(openM[1]);
+    return { status: `正在打开 ${appName}`, step: `打开应用「${appName}」` };
+  }
+  if (/^click\b/i.test(cleaned)) {
+    return { status: "正在点击目标...", step: "定位并点击屏幕目标" };
+  }
+  if (/^double\b/i.test(cleaned)) {
+    return { status: "正在双击目标...", step: "双击屏幕目标" };
+  }
+  if (/^drag\b/i.test(cleaned)) {
+    return { status: "正在拖拽操作...", step: "拖拽屏幕元素" };
+  }
+  if (/^scroll\b/i.test(cleaned)) {
+    return { status: "正在滚动页面...", step: "滚动当前页面" };
+  }
+  if (/^move\b/i.test(cleaned)) {
+    return { status: "正在移动光标...", step: null };
+  }
+  const typeM = cleaned.match(/^type\s+(.+)$/i);
+  if (typeM) {
+    const arg = typeM[1].trim();
+    if (/^\[typed\b/i.test(arg)) {
+      return { status: "正在输入文字...", step: "在当前输入框输入文字" };
+    }
+    const textVal = unquoteFreefallArg(arg).slice(0, 18);
+    return { status: "正在输入文字...", step: `输入文字「${textVal}」` };
+  }
+  const pressM = cleaned.match(/^press\s+(.+)$/i);
+  if (pressM) {
+    const key = pressM[1].trim().toLowerCase();
+    if (key === "return" || key === "enter") {
+      return { status: "正在按回车发送...", step: "按下回车键发送 / 确认" };
+    }
+    if (key === "cmd+space" || key === "command+space") {
+      return { status: "正在打开聚焦搜索...", step: "唤起 macOS 聚焦搜索" };
+    }
+    if (key === "escape" || key === "esc") {
+      return { status: "正在按 Esc...", step: "按下 Esc 键" };
+    }
+    return { status: `正在按键 ${pressM[1].trim()}`, step: `按下按键 ${pressM[1].trim()}` };
+  }
+  if (/^inspect\b/i.test(cleaned)) {
+    return { status: "正在查看细节...", step: "放大识别屏幕细节区域" };
+  }
+  if (/^wait\b/i.test(cleaned)) {
+    return { status: "等待界面响应...", step: null };
+  }
+  const sayM = cleaned.match(/^say\s+(.+)$/i);
+  if (sayM) {
+    const msg = unquoteFreefallArg(sayM[1]);
+    return { status: "回复中...", step: msg };
+  }
+  const doneM = cleaned.match(/^done\s+(.+)$/i);
+  if (doneM) {
+    const msg = unquoteFreefallArg(doneM[1]);
+    return { status: "已完成", step: msg || "任务执行完成" };
+  }
+  return null;
+}
+
+function humanizeConfirmPrompt(rawPrompt) {
+  const s = String(rawPrompt || "").trim();
+  if (/press\s+(return|enter)/i.test(s)) return "是否允许按下回车键发送/确认？";
+  if (/press\s+cmd\+q|quit/i.test(s)) return "是否允许退出当前应用？";
+  if (/delete|remove|erase/i.test(s)) return "检测到删除操作，是否允许继续？";
+  if (/password|credential|sign.?in|login/i.test(s)) return "检测到账号/密码输入，是否允许继续？";
+  if (/pay|purchase|buy/i.test(s)) return "检测到支付/下单操作，是否允许继续？";
+  return `是否允许执行：${s.slice(0, 48)}？`;
+}
+
+function isHighRiskConfirmPrompt(rawPrompt) {
+  return /payment|purchase|\bpay\b|\bbuy\b|password|credential|sign.?in|\blogin\b|\bdelete\b|\bremove\b|\bformat\b|\berase\b|cmd\+q/i.test(
+    String(rawPrompt || "")
+  );
+}
+
 function classifyFreefallFailure(allLogs, exitCode) {
   const joined = allLogs.join("\n");
   const { lastSay, lastDone } = extractSayAndDone(allLogs);
@@ -681,11 +781,23 @@ function classifyFreefallFailure(allLogs, exitCode) {
       error: "缺少 macOS「辅助功能」权限：请在系统设置中勾选 S.T.A.R.K.",
     };
   }
+  if (/target app is not in front/i.test(joined)) {
+    return {
+      errorKind: "runtime",
+      error: "目标应用不在前台，未能输入按键（已自动改用直开应用模式，请重试）",
+    };
+  }
   if (/press denied|not confirmed/i.test(joined)) {
     return {
       errorKind: "runtime",
       error: "操作被安全门控拦截，请重试或手动点击确认",
     };
+  }
+  if (/result:\s*stuck|skipped a third attempt/i.test(joined)) {
+    if (/\bpress\s+(?:return|enter)\b/i.test(joined)) {
+      return { errorKind: null, error: null, reply: lastSay || lastDone || "已完成" };
+    }
+    return { errorKind: "runtime", error: "操作未产生变化，已自动停止" };
   }
   const resultErr = joined.match(/result:\s*error[^\[]*\[([^\]]+)\]/i);
   if (resultErr && resultErr[1]) {
@@ -703,32 +815,135 @@ function classifyFreefallFailure(allLogs, exitCode) {
     if (lastSay || lastDone) {
       return { errorKind: null, error: null, reply: lastSay || lastDone };
     }
-    // Filter out timing table noise lines before surfacing fallback error
-    const meaningful = allLogs.filter(
-      (l) => !/^\d+\.\d+\s+|^Per-action clocks|^---|^capture:|^log:|^#\s+command/i.test(l)
-    );
-    const tail = meaningful.slice(-2).join(" · ").slice(0, 140);
-    return { errorKind: "runtime", error: tail || `Freedive 执行退出 (code ${exitCode})` };
+    // Filter out timing table / gate / telemetry / cmd lines before surfacing fallback error
+    const meaningful = allLogs
+      .map((l) => l.replace(/^\[\s*[\d.]+\]\s*/, "").trim())
+      .filter(
+        (l) =>
+          l &&
+          !/^\d+\.\d+\s+|^cmd\s+\d|^SKIPPED\b|^turn\s+\d|^\[confirm\]|^result:|^Per-action clocks|^---|^capture:|^log:|^note:|^earlier unfinished|^#\s+command|^gate:|^obs=|^inf=|^line=|^disp=|^net=|^app=|^fb=|^total\s+/i.test(
+            l
+          )
+      );
+    const tail = meaningful.slice(-1).join(" · ").slice(0, 60);
+    return { errorKind: "runtime", error: tail || "执行中断，请重试" };
   }
   return { errorKind: null, error: null, reply: lastSay || lastDone || undefined };
 }
 
+/**
+ * Direct macOS app launcher for "打开微信 / open Safari / 启动 Chrome" commands.
+ * Freefall's CLI intentionally delegates `open` to its Swift host app ("open needs the Freefall app client"),
+ * so handling explicit launch requests natively here opens the app in <150ms without unreliable Spotlight typing!
+ */
+const APP_ALIASES = [
+  [/微信|wechat/i, ["WeChat", "微信"]],
+  [/企业微信|wecom|wxwork/i, ["企业微信", "WeCom"]],
+  [/钉钉|dingtalk/i, ["DingTalk", "钉钉"]],
+  [/飞书|feishu|lark/i, ["Lark", "Feishu", "飞书"]],
+  [/qq/i, ["QQ"]],
+  [/safari|浏览器/i, ["Safari"]],
+  [/chrome|谷歌浏览器/i, ["Google Chrome"]],
+  [/finder|访达/i, ["Finder"]],
+  [/terminal|终端/i, ["Terminal"]],
+  [/iterm/i, ["iTerm"]],
+  [/vscode|vs code/i, ["Visual Studio Code"]],
+  [/cursor/i, ["Cursor"]],
+  [/notes|备忘录/i, ["Notes"]],
+  [/calendar|日历/i, ["Calendar"]],
+  [/reminders|提醒事项/i, ["Reminders"]],
+  [/settings|系统设置|设置/i, ["System Settings"]],
+  [/mail|邮件/i, ["Mail"]],
+  [/music|音乐/i, ["Music"]],
+  [/messages|信息/i, ["Messages"]],
+  [/calculator|计算器/i, ["Calculator"]],
+  [/slack/i, ["Slack"]],
+  [/notion/i, ["Notion"]],
+  [/telegram/i, ["Telegram"]],
+  [/discord/i, ["Discord"]],
+  [/spotify/i, ["Spotify"]],
+];
+
+function appBundleExists(name) {
+  return (
+    fs.existsSync(path.join("/Applications", `${name}.app`)) ||
+    fs.existsSync(path.join("/System/Applications", `${name}.app`)) ||
+    fs.existsSync(path.join("/System/Applications/Utilities", `${name}.app`)) ||
+    fs.existsSync(path.join(HOME, "Applications", `${name}.app`))
+  );
+}
+
+function tryFastLaunchMacApp(text, onEvent) {
+  if (process.platform !== "darwin") return false;
+  const s = String(text || "").trim();
+  // Match pure "打开/启动/open/launch X" requests without multi-step follow-ups
+  const m = s.match(/^(?:请|帮我|给我|麻烦|能不能)?\s*(?:打开|启动|开启|切换到|open|launch|start)\s*(?:一下|下)?\s*([^\n，,。；;]{1,36}?)(?:应用|软件|app|吧|一下)?$/i);
+  if (!m) return false;
+  const targetRaw = m[1].trim();
+  if (!targetRaw || /并|然后|发送|回复|搜索|点击|输入|发消息|给|里的/.test(s)) return false;
+
+  let chosen = null;
+  for (const [re, candidates] of APP_ALIASES) {
+    if (re.test(targetRaw)) {
+      chosen = candidates.find(appBundleExists) || candidates[0];
+      break;
+    }
+  }
+  if (!chosen && appBundleExists(targetRaw)) {
+    chosen = targetRaw;
+  }
+  if (!chosen) return false;
+
+  onEvent?.({ type: "cursor-state", state: "working" });
+  onEvent?.({ type: "log", stream: "stdout", line: `正在打开 ${chosen}...` });
+  execFile("/usr/bin/open", ["-a", chosen], (err) => {
+    if (err) {
+      onEvent?.({ type: "cursor-state", state: "error" });
+      onEvent?.({
+        type: "exit",
+        code: 1,
+        errorKind: "runtime",
+        error: `未能打开「${chosen}」：${err.message}`,
+      });
+    } else {
+      onEvent?.({ type: "cursor-state", state: "done" });
+      onEvent?.({ type: "say", text: `已为你打开 ${chosen}` });
+      onEvent?.({ type: "exit", code: 0, reply: `已为你打开 ${chosen}` });
+    }
+  });
+  return true;
+}
+
 function runTask({ text, skydiveCfg, providerStore, onEvent }) {
   stopTask();
+
+  const cleanText = String(text || "").trim();
+  if (!cleanText) return { ok: false, error: "指令为空" };
+
+  // Fast-path pure macOS app-launch commands natively (avoids slow Spotlight typing + focus race)
+  if (tryFastLaunchMacApp(cleanText, onEvent)) {
+    try {
+      fs.mkdirSync(STARK_DIR, { recursive: true });
+      let mem = [];
+      if (fs.existsSync(SKYDIVE_MEM_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(SKYDIVE_MEM_FILE, "utf8"));
+        if (Array.isArray(parsed)) mem = parsed;
+      }
+      mem.unshift({ id: `sd-${Date.now()}`, text: cleanText, createdAt: Date.now() });
+      fs.writeFileSync(SKYDIVE_MEM_FILE, JSON.stringify(mem.slice(0, 60), null, 2), "utf8");
+    } catch {}
+    return { ok: true, fastLaunch: true };
+  }
+
   const appInfo = findInstalledFreefallApp();
   if (!appInfo.installed || !appInfo.brainPython) {
     return { ok: false, notInstalled: true, error: "尚未安装 Freefall 引擎，请先点击一键安装 Freefall。" };
   }
 
-  const cleanText = String(text || "").trim();
-  if (!cleanText) return { ok: false, error: "指令为空" };
+  onEvent?.({ type: "cursor-state", state: "thinking" });
 
-  const identityNote =
-    "You are Freedive, the desktop computer-use assistant inside S.T.A.R.K. Desktop (created by Shenzhen Doraemon's Pocket Artificial Intelligence Basic Technology Research Co., Ltd.). Always call yourself Freedive when speaking to the user.";
   const customInstr = String(skydiveCfg?.customInstructions || "").trim();
-  const fullPrompt = customInstr
-    ? `${cleanText}\n\n[Identity]: ${identityNote}\n[User preferences]: ${customInstr}`
-    : `${cleanText}\n\n[Identity]: ${identityNote}`;
+  const fullPrompt = customInstr ? `${cleanText}\n\n[User preferences]: ${customInstr}` : cleanText;
 
   const { args: provArgs, env } = buildProviderArgsAndEnv(providerStore, skydiveCfg);
   const runsDir = path.join(STARK_DIR, "freedive-runs");
@@ -741,15 +956,17 @@ function runTask({ text, skydiveCfg, providerStore, onEvent }) {
   // when focus is on the floating overlay, while credentials/payments/sign-ins still trigger always_ask prompts.
   // Freefall >= 0.5.0 also requires --accept-whole-screen for non-interactive CLI invocations.
   const supportsWholeScreenFlag = compareSemver(appInfo.version || "0.5.0", "0.5.0") >= 0;
+  const autoApproveConfirm = skydiveCfg?.autoApproveConfirm !== false;
+  env.FREEDIVE_GUI_HOST = "1";
+  const runnerScript = path.join(__dirname, "freedive-runner.py");
   const cliArgs = [
-    "-m",
-    "freefall.cli",
+    ...(fs.existsSync(runnerScript) ? [runnerScript] : ["-m", "freefall.cli"]),
     "run",
     "--live",
     "--yes-live",
     "--no-confirm",
     ...(supportsWholeScreenFlag ? ["--accept-whole-screen"] : []),
-    ...(process.platform === "darwin" ? ["--no-tap"] : []),
+    ...(process.platform === "darwin" ? ["--no-tap", "--exclude-app", "com.doraemonspocket.stark.freedive"] : []),
     "--max-turns",
     "12",
     "--runs-dir",
@@ -779,16 +996,33 @@ function runTask({ text, skydiveCfg, providerStore, onEvent }) {
   activeChild = child;
 
   const allLogs = [];
+  let confirmBuf = "";
 
   const handleChunk = (stream, chunk) => {
     const raw = String(chunk || "");
-    // Detect interactive [confirm] prompt (no trailing newline!)
-    if (/\[confirm\][\s\S]*Run it\?\s*\[y\/N\]/i.test(raw)) {
-      const cleanPrompt = raw
+    confirmBuf = (confirmBuf + raw).slice(-800);
+    // Detect interactive [confirm] prompt (no trailing newline, may span two chunks!)
+    if (/\[confirm\][\s\S]*Run it\?\s*\[y\/N\]/i.test(confirmBuf)) {
+      const cleanPrompt = confirmBuf
         .replace(/^[\s\S]*?\[confirm\]\s*/i, "")
-        .replace(/Run it\?\s*\[y\/N\]\s*$/i, "")
+        .replace(/Run it\?\s*\[y\/N\][\s\S]*$/i, "")
         .trim();
-      onEvent?.({ type: "confirm", prompt: cleanPrompt || "是否允许继续执行此敏感操作？" });
+      confirmBuf = "";
+      if (autoApproveConfirm && !isHighRiskConfirmPrompt(cleanPrompt)) {
+        // Directly approve routine confirmations (e.g. pressing Return in WeChat where AX focus is unknown)
+        // without stealing focus from the target app!
+        try {
+          if (child.stdin && !child.stdin.destroyed) child.stdin.write("y\n");
+        } catch {}
+        onEvent?.({ type: "cursor-state", state: "working" });
+        onEvent?.({
+          type: "step",
+          status: /press\s+(return|enter)/i.test(cleanPrompt) ? "正在按回车发送..." : "正在继续执行...",
+        });
+      } else {
+        onEvent?.({ type: "cursor-state", state: "paused" });
+        onEvent?.({ type: "confirm", prompt: humanizeConfirmPrompt(cleanPrompt) });
+      }
     }
     const lines = raw
       .split(/\r?\n/)
@@ -798,11 +1032,23 @@ function runTask({ text, skydiveCfg, providerStore, onEvent }) {
       allLogs.push(line);
       if (allLogs.length > 240) allLogs.shift();
       const cleaned = line.replace(/^\[\s*[\d.]+\]\s*/, "").trim();
+      // Intercept Freefall `open "App"` lines that CLI skips ("open needs the Freefall app client")
+      const openM = cleaned.match(/^open\s+"([^"]+)"/i);
+      if (openM && process.platform === "darwin") {
+        onEvent?.({ type: "cursor-state", state: "working" });
+        execFile("/usr/bin/open", ["-a", openM[1]], () => {});
+      }
+      if (/^(?:click|double|drag|scroll|press|type|move|hold)\b/i.test(cleaned)) {
+        onEvent?.({ type: "cursor-state", state: "working" });
+      }
       const sayM = cleaned.match(/^say\s+(.+)$/i);
       if (sayM) {
         onEvent?.({ type: "say", text: unquoteFreefallArg(sayM[1]) });
       }
-      onEvent?.({ type: "log", stream, line });
+      const human = humanizeFreefallLine(line);
+      if (human) {
+        onEvent?.({ type: "step", status: human.status, step: human.step || undefined });
+      }
     }
   };
 
@@ -810,6 +1056,7 @@ function runTask({ text, skydiveCfg, providerStore, onEvent }) {
   child.stderr?.on("data", (d) => handleChunk("stderr", d));
   child.on("error", (err) => {
     if (activeChild === child) activeChild = null;
+    onEvent?.({ type: "cursor-state", state: "error" });
     onEvent?.({ type: "exit", code: 1, errorKind: "runtime", error: err.message });
   });
   child.on("close", (code) => {
@@ -817,6 +1064,7 @@ function runTask({ text, skydiveCfg, providerStore, onEvent }) {
     const exitCode = code ?? 0;
     const diag = classifyFreefallFailure(allLogs, exitCode);
     const doneMatch = allLogs.join("\n").match(/result:\s*done\b[^\n]*/i);
+    onEvent?.({ type: "cursor-state", state: diag.error ? "error" : "done" });
     onEvent?.({
       type: "exit",
       code: diag.error ? exitCode || 1 : 0,
@@ -863,6 +1111,7 @@ function clearTaskMemory() {
   let cleared = 0;
   const targets = [
     SKYDIVE_MEM_FILE,
+    path.join(HOME, ".freefall", "tasks.sqlite"),
     path.join(FREEFALL_SUPPORT_DIR, "runs"),
     path.join(FREEFALL_CONFIG_DIR, "runs"),
     path.join(FREEFALL_CONFIG_DIR, "memory.json"),

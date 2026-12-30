@@ -1,10 +1,12 @@
 const { app, BrowserWindow, ipcMain, nativeImage, screen } = require("electron");
+const { execFile } = require("child_process");
 const fs = require("fs");
 const http = require("http");
 const os = require("os");
 const path = require("path");
 const freefallService = require("./freefall-service.cjs");
 const providerService = require("./provider-service.cjs");
+const { FreediveDropCursor } = require("./freedive-cursor.cjs");
 
 const DESKTOP_ROOT = path.resolve(__dirname, "..");
 const STATE_DIR = path.join(os.homedir(), ".stark");
@@ -53,6 +55,55 @@ let overlayWin = null;
 let sseReq = null;
 let sseRetryTimer = null;
 let quitting = false;
+let lastFrontmostApp = null;
+const dropCursor = new FreediveDropCursor();
+
+function captureFrontmostApp() {
+  if (process.platform !== "darwin") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile(
+      "/usr/bin/osascript",
+      [
+        "-e",
+        'tell application "System Events" to get name of first application process whose frontmost is true',
+      ],
+      { timeout: 1200 },
+      (err, stdout) => {
+        const name = !err ? String(stdout || "").trim() : "";
+        if (name && name !== "Freedive" && name !== "Electron") {
+          lastFrontmostApp = name;
+        }
+        resolve(lastFrontmostApp);
+      }
+    );
+  });
+}
+
+function restoreFrontmostApp() {
+  if (process.platform !== "darwin" || !lastFrontmostApp) return Promise.resolve();
+  const target = lastFrontmostApp;
+  return new Promise((resolve) => {
+    execFile("/usr/bin/open", ["-a", target], { timeout: 1500 }, () => {
+      setTimeout(resolve, 120);
+    });
+  });
+}
+
+function setOverlayTypingFocus(enabled) {
+  if (!overlayWin || overlayWin.isDestroyed()) return;
+  try {
+    if (enabled) {
+      captureFrontmostApp();
+      overlayWin.setFocusable(true);
+      overlayWin.show();
+      overlayWin.moveTop();
+      overlayWin.focus();
+    } else {
+      overlayWin.blur();
+      overlayWin.setFocusable(false);
+    }
+  } catch {}
+}
 
 function readBridgeInfo() {
   try {
@@ -167,8 +218,16 @@ function connectBridgeSse() {
           try {
             const msg = JSON.parse(line.slice(5).trim());
             if (msg.type === "status") sendToOverlay("skydive:status", msg.payload);
-            else if (msg.type === "config-updated") sendToOverlay("skydive:config-updated", msg.payload);
-            else if (msg.type === "task-event") sendToOverlay("skydive:task-event", msg.payload);
+            else if (msg.type === "config-updated") {
+              dropCursor.setFollowInIdle(Boolean(msg.payload?.cursorFollowInIdle));
+              sendToOverlay("skydive:config-updated", msg.payload);
+            }
+            else if (msg.type === "task-event") {
+              if (msg.payload?.type === "cursor-state" && msg.payload.state) {
+                dropCursor.setState(msg.payload.state);
+              }
+              sendToOverlay("skydive:task-event", msg.payload);
+            }
             else if (msg.type === "update-progress") sendToOverlay("skydive:update-progress", msg.payload);
             else if (msg.type === "dock-icon-updated") applyFreediveDockIcon(msg.payload?.iconPath);
             else if (msg.type === "focus") focusOverlay();
@@ -210,6 +269,7 @@ function createOverlayWindow() {
     maximizable: false,
     minimizable: false,
     fullscreenable: false,
+    focusable: false,
     alwaysOnTop: true,
     show: true,
     webPreferences: {
@@ -238,8 +298,12 @@ function createOverlayWindow() {
     });
   }
 
-  win.webContents.once("did-finish-load", () => focusOverlay());
-  win.once("ready-to-show", () => focusOverlay());
+  win.webContents.once("did-finish-load", () => {
+    if (!win.isDestroyed()) win.showInactive();
+  });
+  win.once("ready-to-show", () => {
+    if (!win.isDestroyed()) win.showInactive();
+  });
   win.on("closed", () => {
     overlayWin = null;
     if (!quitting) {
@@ -266,15 +330,15 @@ function registerIpc() {
     }
   });
 
+  ipcMain.handle("skydive:set-focusable", (_, enabled) => {
+    setOverlayTypingFocus(Boolean(enabled));
+    return { ok: true };
+  });
+
   ipcMain.handle("skydive:run-task", async (_, text) => {
-    // Yield keyboard focus back to desktop/active app so Spotlight (Cmd+Space) & typing land outside Freedive!
-    if (overlayWin && !overlayWin.isDestroyed()) {
-      setTimeout(() => {
-        try {
-          if (overlayWin && !overlayWin.isDestroyed()) overlayWin.blur();
-        } catch {}
-      }, 60);
-    }
+    // Immediately make overlay non-focusable and restore previous target app (e.g. WeChat) to frontmost!
+    setOverlayTypingFocus(false);
+    await restoreFrontmostApp();
     try {
       return await bridgeRequest("POST", "/run-task", { text });
     } catch {
@@ -285,12 +349,17 @@ function registerIpc() {
         text,
         skydiveCfg: st.skydive || {},
         providerStore,
-        onEvent: (ev) => sendToOverlay("skydive:task-event", ev),
+        onEvent: (ev) => {
+          if (ev?.type === "cursor-state" && ev.state) dropCursor.setState(ev.state);
+          sendToOverlay("skydive:task-event", ev);
+        },
       });
     }
   });
 
   ipcMain.handle("skydive:confirm-response", async (_, allow) => {
+    setOverlayTypingFocus(false);
+    if (allow) await restoreFrontmostApp();
     try {
       return await bridgeRequest("POST", "/confirm-response", { allow: Boolean(allow) });
     } catch {
@@ -363,6 +432,8 @@ app.whenReady().then(() => {
 
   registerIpc();
   createOverlayWindow();
+  const initSt = readLocalDesktopState();
+  dropCursor.setFollowInIdle(Boolean(initSt?.skydive?.cursorFollowInIdle));
   connectBridgeSse();
 
   app.on("activate", () => {
@@ -373,6 +444,7 @@ app.whenReady().then(() => {
 
 app.on("before-quit", () => {
   quitting = true;
+  dropCursor.hide();
   if (sseRetryTimer) clearTimeout(sseRetryTimer);
   if (sseReq) {
     try {

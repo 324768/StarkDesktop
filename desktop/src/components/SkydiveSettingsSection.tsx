@@ -547,7 +547,44 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
       </div>
 
       {advancedOpen && (
-        <section className="dock-section" style={{ marginTop: 12 }}>
+        <div style={{ marginTop: 8 }}>
+          <div className="settings-row-line">
+            <div>
+              <div className="settings-row-label">{t("自动允许常规操作确认")}</div>
+              <div className="settings-row-desc">
+                {t("自动放行回车发送与聚焦搜索等常规按键确认（支付、密码与删除操作仍会询问）")}
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={cfg.autoApproveConfirm !== false}
+              className={`ios-switch ${cfg.autoApproveConfirm !== false ? "on" : ""}`}
+              onClick={() => updateSkydive({ autoApproveConfirm: cfg.autoApproveConfirm === false })}
+            >
+              <span className="ios-switch-thumb" />
+            </button>
+          </div>
+
+          <div className="settings-row-line notif-last-row">
+            <div>
+              <div className="settings-row-label">{t("待机时显示水滴跟随光标")}</div>
+              <div className="settings-row-desc">
+                {t("关闭后仅在 Freedive 思考、操作或完成时显示 Freefall 橙红水滴光标，平时不遮挡鼠标")}
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(cfg.cursorFollowInIdle)}
+              className={`ios-switch ${cfg.cursorFollowInIdle ? "on" : ""}`}
+              onClick={() => updateSkydive({ cursorFollowInIdle: !cfg.cursorFollowInIdle })}
+            >
+              <span className="ios-switch-thumb" />
+            </button>
+          </div>
+
+        <section className="dock-section" style={{ marginTop: 14 }}>
           <div className="dock-section-header">
             <div>
               <div className="settings-subhead" style={{ marginTop: 0, marginBottom: 4 }}>
@@ -678,6 +715,7 @@ export const SkydiveSettingsSection: React.FC<SkydiveSettingsSectionProps> = ({
             {dockError && <div className="dock-icon-error">{dockError}</div>}
           </div>
         </section>
+        </div>
       )}
 
       {/* Custom Instructions Modal */}

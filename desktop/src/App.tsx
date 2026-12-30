@@ -2495,7 +2495,10 @@ export const App: React.FC = () => {
       )}
       <SettingsPage
         initialSection={settingsSection}
-        onBack={() => setSettingsOpen(false)}
+        onBack={() => {
+          setSettingsOpen(false);
+          if (appMode === "friday") setActiveNav("chat");
+        }}
         appInfo={appInfo}
         profile={currentProfile}
         onOpenProfile={() => {
@@ -2654,8 +2657,8 @@ export const App: React.FC = () => {
         customCss={powertoolsState.customCss}
       />
     )}
-    <div className={`app-shell ${appMode === "friday" ? "friday-mode" : ""}`}>
-      {appMode !== "friday" && (
+    <div className={`app-shell ${appMode === "friday" && activeNav === "chat" ? "friday-mode" : ""}`}>
+      {(appMode !== "friday" || activeNav !== "chat") && (
       <Sidebar
         appMode={appMode}
         onChangeAppMode={handleChangeAppMode}
@@ -2932,6 +2935,8 @@ export const App: React.FC = () => {
           <ProfilePage
             sidebarCollapsed={sidebarCollapsed}
             onExpandSidebar={() => setSidebarCollapsed(false)}
+            backLabel={appMode === "friday" ? "J.A.R.V.I.S." : undefined}
+            onBackToMode={appMode === "friday" ? () => setActiveNav("chat") : undefined}
             profile={currentProfile}
             logoSeries={desktopState.logoSeries || "si"}
             authInfo={authInfo}
