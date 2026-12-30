@@ -43,11 +43,10 @@ npm.cmd start
 
 桌面快捷方式会加载上一次构建好的 `dist`。只改 React 或 CSS 时也可以执行 `npm.cmd run build`，然后在打开的开发窗口按 Ctrl+R。修改 `electron/` 后需要退出再启动。
 
-要让前端随代码修改自动刷新，先退出开发窗口，在第一个 PowerShell 里运行 `npm.cmd run dev:vite`。在同目录的第二个 PowerShell 里运行下面两行。关闭这两个终端即可结束这次开发。
+要让前端随代码修改自动刷新，先退出开发窗口，在第一个 PowerShell 里运行 `npm.cmd run dev:vite`。在同目录的第二个 PowerShell 里启动开发窗口。关闭这两个终端即可结束这次开发。
 
 ```powershell
-$env:ELECTRON_DEV = '1'
-.\node_modules\.bin\electron.cmd .
+npm.cmd run dev
 ```
 
 ## 首次在另一台电脑上搭建

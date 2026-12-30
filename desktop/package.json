@@ -9,7 +9,7 @@
     "dev:vite": "vite",
     "build": "vite build",
     "start": "vite build && electron .",
-    "dev": "ELECTRON_DEV=1 electron ."
+    "dev": "node scripts/dev.cjs ."
   },
   "dependencies": {
     "highlight.js": "^11.11.1",
