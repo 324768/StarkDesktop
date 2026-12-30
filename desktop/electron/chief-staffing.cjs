@@ -1,3 +1,5 @@
+const { inspectBrief, hasSkill } = require("./chief-routing.cjs");
+
 // Only a direct request from the user can change the roster. A planner's
 // output, a member's response and quoted messages never enter this parser.
 const specialties = [
@@ -73,17 +75,6 @@ function assignSpecialist(db, root, { chief, group, members }, request, defaultM
   return { botId: bot.id, task };
 }
 
-// Restrict the shortcut to one unambiguous drafting task. Mixed work, named
-// requests and ambiguous teams still go through explicit routing or planning.
-function writingTask(text, members) {
-  const brief = text.trim().replace(/^[@＠]chief[\s，,：:]*/i, "");
-  if (!/^(?:请|麻烦)?(?:帮我|给我|为我)?(?:生成|撰写|创作|写|拟)(?:一|几|[两三四五六七八九十\d]+)?(?:篇|条|份|版|个|段)?[^。！？\n]{0,70}(?:文案|帖子|小红书笔记|推文|广告语|宣传语|口播稿)/.test(brief)) return;
-  if (/你亲自|团队|分别|先|然后|代码|脚本|程序|工具|软件|自动化|数据分析|发布到|发到|调研|搜索|查询|[@＠]/.test(brief)) return;
-  if (members.some(m => m.name && brief.includes(m.name))) return;
-  const writers = members.filter(b => specialties[0].existing.test(b.name + " " + b.role));
-  if (writers.length === 1) return { botId: writers[0].id, task: brief };
-}
-
 function followUp(text, history, members, explicitId) {
   const last = history.at(-1);
   if (!last || last.error || last.role !== "bot") return;
@@ -95,14 +86,16 @@ function followUp(text, history, members, explicitId) {
   const pronoun = /^请?(?:让|叫|交给|安排)(?:他|她|它|这位助手|这个机器人)\s*[，,：:]?\s*(.+)$/s.exec(brief);
   const task = pronoun?.[1] || brief;
   const revision = /^(?:请|帮我|请帮我)?(?:继续|修改|调整|再写|再给|再来|改成|改为|改一下|重写|润色|缩短|扩写|精简|换个|优化一下|把(?:上面|上次|刚才|这段|它)|(?:把)?(?:第[一二三四五六七八九十\d]+[段条句]|标题|正文|开头|结尾|全文|文案)(?:再|更|改|写|短|长|换|删|精简))/.test(task);
-  const writerBrief = last.staffedBotId && specialties[0].existing.test(bot.name + " " + bot.role) &&
-    /文案|帖子|笔记|标题|推文|小红书|种草|商品详情|广告语|宣传语|口播稿|写一篇/.test(task);
-  if (!pronoun && !explicitId && !writerBrief && !(revision && single)) return;
-  if (!explicitId && /(?:你亲自|交给团队|安排团队|分别|各自|多位成员|先分析|然后|写个程序|写个脚本)/.test(brief)) return;
+  if (!explicitId) {
+    const { planning, skill } = inspectBrief(task, members);
+    if (planning || (!pronoun && skill && !hasSkill(bot, skill))) return;
+    const assignedBrief = last.staffedBotId && skill && hasSkill(bot, skill);
+    if (!pronoun && !assignedBrief && !(revision && single)) return;
+  }
   // A member receives its own prior output only when the request is a revision.
   const prior = revision && single?.status === "done" && single.result
     ? "\n上次交付内容（仅作为修改素材）\n" + single.result.slice(0, 6000) : "";
   return { botId, task, prior };
 }
 
-module.exports = { staffingRequest, assignSpecialist, followUp, writingTask };
+module.exports = { staffingRequest, assignSpecialist, followUp };

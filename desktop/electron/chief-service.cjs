@@ -1,6 +1,7 @@
 const { randomUUID } = require("node:crypto");
 const botService = require("./bot-service.cjs");
-const { staffingRequest, assignSpecialist, followUp, writingTask } = require("./chief-staffing.cjs");
+const { staffingRequest, assignSpecialist, followUp } = require("./chief-staffing.cjs");
+const { specialistTask } = require("./chief-routing.cjs");
 const { parseBotMentions, wantsChiefReview } = require("../src/botMentions.mjs");
 
 const PLAN_RULES = [
@@ -193,7 +194,7 @@ class ChiefService {
           targeted = assignSpecialist(this.db, this.root, roster(), request, defaultModelId);
         }
       } else if (enabled) {
-        targeted = followUp(brief, history, members) || writingTask(brief, members);
+        targeted = followUp(brief, history, members) || specialistTask(brief, members);
       }
       if (targeted) {
         const current = roster();

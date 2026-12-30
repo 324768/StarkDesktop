@@ -428,6 +428,11 @@ async function main() {
     page.setDefaultTimeout(16000);
     page.on("pageerror", error => fixture.failures.push(error.message.slice(0, 150)));
     await page.locator(".brand-switcher").waitFor();
+    await page.keyboard.press("Control+b");
+    await page.locator("aside.sidebar.collapsed").waitFor({ state: "attached" });
+    await page.keyboard.press("Control+b");
+    await page.locator("aside.sidebar:not(.collapsed) .brand-switcher").waitFor();
+    console.log("Windows Ctrl+B toggled the sidebar both ways");
     const profile = await page.evaluate(() => window.stark.getAppInfo());
     assert.equal(profile.starkDir, path.join(home, ".stark"));
     assert.equal((await page.evaluate(() => window.stark.backendStatus())).running, true);

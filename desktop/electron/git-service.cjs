@@ -39,14 +39,15 @@ async function getBranchName(cwd) {
 
 async function getRepoInfo(cwd) {
   try {
-    const [rootRes, branchRes, commonRes, commitRes] = await Promise.all([
-      runGit(cwd, ["rev-parse", "--show-toplevel"]),
+    const [location, branchRes] = await Promise.all([
+      runGit(cwd, ["rev-parse", "--show-toplevel", "--git-common-dir", "--short", "--quiet", "HEAD"])
+        .catch(err => err),
       runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => ({ stdout: "HEAD" })),
-      runGit(cwd, ["rev-parse", "--git-common-dir"]).catch(() => ({ stdout: ".git" })),
-      runGit(cwd, ["rev-parse", "--short", "HEAD"]).catch(() => ({ stdout: "" })),
     ]);
-    const root = rootRes.stdout.trim();
-    const commonRaw = commonRes.stdout.trim();
+    // Wait for both processes to release cwd on Windows. An unborn HEAD
+    // exits with code 1 but still yields the root and common directory.
+    if (location instanceof Error && !(location.code === 1 && location.stdout)) throw location;
+    const [root, commonRaw, commit = ""] = location.stdout.trimEnd().split(/\r?\n/);
     const commonAbs = path.resolve(cwd, commonRaw);
     const mainRoot = path.basename(commonAbs) === ".git" ? path.dirname(commonAbs) : root;
     const isWorktree = path.resolve(root) !== path.resolve(mainRoot);
@@ -57,7 +58,7 @@ async function getRepoInfo(cwd) {
       mainRoot,
       isWorktree,
       branch: branchRes.stdout.trim() || "HEAD",
-      commit: commitRes.stdout.trim(),
+      commit,
     };
   } catch {
     return {
@@ -270,9 +271,10 @@ async function checkoutBranch(cwd, branch, create = false) {
 }
 
 async function listWorktrees(cwd) {
-  const info = await getRepoInfo(cwd);
-  if (!info.isGitRepo) return [];
-  const res = await runGit(info.root, ["worktree", "list", "--porcelain"]);
+  const res = await runGit(cwd, ["worktree", "list", "--porcelain"]).catch(async err => {
+    if (!(await getRepoInfo(cwd)).isGitRepo) return { stdout: "" };
+    throw err;
+  });
   const worktrees = [];
   let current = null;
   for (const line of res.stdout.split("\n")) {
@@ -288,9 +290,17 @@ async function listWorktrees(cwd) {
     }
   }
   if (current) worktrees.push(current);
+  // Git lists the main worktree first, even when invoked inside a linked tree.
+  // A bare store has no working directory of its own.
+  let mainRoot = worktrees[0]?.path;
+  if (worktrees[0]?.bare) {
+    const info = await getRepoInfo(cwd);
+    if (!info.isGitRepo) return [];
+    mainRoot = info.mainRoot;
+  }
   return worktrees.map((w) => ({
     ...w,
-    isMain: path.resolve(w.path) === path.resolve(info.mainRoot),
+    isMain: path.resolve(w.path) === path.resolve(mainRoot),
   }));
 }
 

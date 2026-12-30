@@ -35,7 +35,7 @@ export const DiffDrawer: React.FC<DiffDrawerProps> = ({
   onRemoveWorktree,
 }) => {
   const [tab, setTab] = useState<"changes" | "worktrees">("changes");
-  const [selectedFile, setSelectedFile] = useState<GitFileStatus | null>(null);
+  const [selectedPath, setSelectedPath] = useState("");
   const [patch, setPatch] = useState<string>("");
   const [loadingPatch, setLoadingPatch] = useState(false);
   const [commitMsg, setCommitMsg] = useState("");
@@ -44,20 +44,12 @@ export const DiffDrawer: React.FC<DiffDrawerProps> = ({
 
   const files = gitStatus?.files || [];
 
-  useEffect(() => {
-    if (!files.length) {
-      setSelectedFile(null);
-      setPatch("");
-      return;
-    }
-    const stillExists = selectedFile && files.find((f) => f.path === selectedFile.path);
-    const target = stillExists || files[0];
-    setSelectedFile(target);
-  }, [gitStatus]);
+  const selectedFile = files.find(f => f.path === selectedPath) ?? files[0];
 
   useEffect(() => {
-    if (!selectedFile) {
+    if (!selectedFile || tab !== "changes") {
       setPatch("");
+      setLoadingPatch(false);
       return;
     }
     let alive = true;
@@ -70,13 +62,14 @@ export const DiffDrawer: React.FC<DiffDrawerProps> = ({
       .then((res) => {
         if (alive) setPatch(res?.patch || "");
       })
+      .catch(() => { if (alive) setPatch("无法读取文件差异，请刷新重试。"); })
       .finally(() => {
         if (alive) setLoadingPatch(false);
       });
     return () => {
       alive = false;
     };
-  }, [selectedFile, activeCwd, gitStatus]);
+  }, [selectedFile, activeCwd, tab]);
 
   const handleStage = async (paths?: string[]) => {
     await window.stark.gitStage(activeCwd, paths);
@@ -208,7 +201,7 @@ export const DiffDrawer: React.FC<DiffDrawerProps> = ({
                       background: isSelected ? "var(--bg-active)" : undefined,
                       fontSize: 12,
                     }}
-                    onClick={() => setSelectedFile(f)}
+                    onClick={() => setSelectedPath(f.path)}
                     title={f.path}
                   >
                     <span

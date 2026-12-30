@@ -1,3 +1,4 @@
+import { shortcut } from "../desktopShortcuts";
 import React, { useEffect, useRef, useState } from "react";
 import {
   Archive,
@@ -215,7 +216,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                         <Settings size={14.5} strokeWidth={1.7} />
                         <span>{t("设置")}</span>
                       </span>
-                      <span className="shortcut-hint">⌘,</span>
+                      <span className="shortcut-hint">{shortcut("⌘,")}</span>
                     </button>
                   </>
                 )}
@@ -227,7 +228,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               className="icon-btn sidebar-toggle-btn"
               onClick={onExpandSidebar}
-              title={t("展开侧边栏 (⌘B)")}
+              title={shortcut(t("展开侧边栏 (⌘B)"))}
             >
               <CodexSidebarToggleIcon size={19} />
             </button>
@@ -336,7 +337,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <SquarePen size={14.5} strokeWidth={1.75} />
                   <span>{t("新聊天")}</span>
                 </span>
-                <span className="shortcut-hint">⌘N</span>
+                <span className="shortcut-hint">{shortcut("⌘N")}</span>
               </button>
 
               {historyThreads.length > 0 && <div className="menu-divider" />}

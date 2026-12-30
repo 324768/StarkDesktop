@@ -52,6 +52,7 @@ import { StarkBotView } from "./components/StarkBotView";
 import { getChineseEffortLabel } from "./components/PowerSlider";
 import { I18nProvider, resolveLanguageCode, translateRaw } from "./i18n";
 import { baseName, normPath } from "./projectPath";
+import { desktopModifier, nativeNewWindowShortcut } from "./desktopShortcuts";
 import {
   AgentsView,
   AutomationsView,
@@ -1244,21 +1245,28 @@ export const App: React.FC = () => {
         });
         return;
       }
-      if (!e.metaKey) return;
+      if (!desktopModifier(e)) return;
       const k = e.key.toLowerCase();
+      if (e.shiftKey) {
+        if (k === "n" && !nativeNewWindowShortcut) {
+          e.preventDefault();
+          void window.stark.openNewWindow();
+        }
+        return;
+      }
       if (k === "b") {
         e.preventDefault();
         setSidebarCollapsed((v) => !v);
-      } else if (k === "n" && !e.shiftKey) {
+      } else if (k === "n" && appModeRef.current !== "bot") {
         e.preventDefault();
-        handleNewThread(null);
+        handleNewThreadRef.current();
       } else if (k === ",") {
         e.preventDefault();
         setSettingsOpen((v) => !v);
-      } else if (k === "d" && !e.shiftKey) {
+      } else if (k === "d" && appModeRef.current !== "bot") {
         e.preventDefault();
         setSummaryOpen((v) => !v);
-      } else if (k === "j") {
+      } else if (k === "j" && appModeRef.current !== "bot") {
         e.preventDefault();
         setRightPane((r) => (r === "workspace" ? "none" : "workspace"));
       }

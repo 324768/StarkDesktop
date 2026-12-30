@@ -63,15 +63,22 @@ export function BotComposerInput({ inputRef, value, placeholder, members, sugges
     setCaret(next);
   };
 
-  const fill = (text: string, cursor = text.length) => {
+  // Restore the caret in the same React commit. A delayed animation frame
+  // can override a selection the user has already made for the next edit.
+  const pendingSelection = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const position = pendingSelection.current;
+    if (position === null) return;
+    pendingSelection.current = null;
     const input = inputRef.current;
+    input?.focus({ preventScroll: true });
+    input?.setSelectionRange(position, position);
+  });
+
+  const fill = (text: string, cursor = text.length) => {
+    pendingSelection.current = cursor;
     onChange(text);
     setCaret(null);
-    requestAnimationFrame(() => {
-      if (!input?.isConnected || input.value !== text) return;
-      input.focus({ preventScroll: true });
-      input.setSelectionRange(cursor, cursor);
-    });
   };
 
   const pick = (name: string) => {

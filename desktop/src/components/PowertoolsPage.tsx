@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -212,26 +212,28 @@ export const PowertoolsPage: React.FC<PowertoolsPageProps> = ({
     setCodeFontDraft(state.config.codeFontFamily || "");
   }, [state.customCss, state.config.customFontFamily, state.config.codeFontFamily]);
 
-  const loadDashboardData = useCallback(
-    async (r: "1d" | "7d" | "30d" | "all" = range) => {
-      setLoading(true);
-      try {
-        const [st, qt] = await Promise.all([
-          window.stark.getUsageStats(r).catch(() => null),
-          window.stark.queryProviderQuotas().catch(() => null),
-        ]);
-        if (st) setStats(st);
-        if (qt) setQuotas(qt);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [range]
-  );
-
+  // The date selector is local. Never query provider balances just to filter history.
+  const [refresh, setRefresh] = useState(0);
+  const needQuota = tab === "quota";
+  const needStats = tab === "overview" || tab === "requests" || tab === "errors";
+  const statsRange = needStats ? range : null;
   useEffect(() => {
-    loadDashboardData(range);
-  }, [range, loadDashboardData]);
+    if (!needQuota && !statsRange) {
+      setLoading(false);
+      return;
+    }
+    let current = true;
+    setLoading(true);
+    const request = needQuota
+      ? window.stark.queryProviderQuotas().then(next => { if (current) setQuotas(next); })
+      : window.stark.getUsageStats(statsRange!).then(next => { if (current) setStats(next); });
+    request.catch(() => {
+      if (current) onShowToast(needQuota ? "额度查询失败，请重试" : "用量统计加载失败，请重试");
+    }).finally(() => {
+      if (current) setLoading(false);
+    });
+    return () => { current = false; };
+  }, [needQuota, statsRange, refresh, onShowToast]);
 
   const cfg = state.config;
   const meta = state.meta;
@@ -451,15 +453,15 @@ export const PowertoolsPage: React.FC<PowertoolsPageProps> = ({
               ]}
             />
 
-            <button
+            {(needQuota || needStats) && <button
               type="button"
               className="icon-btn pt-refresh-circle"
-              onClick={() => loadDashboardData(range)}
+              onClick={() => setRefresh(value => value + 1)}
               disabled={loading}
               title={t("刷新")}
             >
               <RefreshCw size={14} className={loading ? "spin" : ""} />
-            </button>
+            </button>}
           </div>
         </div>
 

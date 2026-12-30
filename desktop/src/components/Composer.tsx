@@ -1,3 +1,4 @@
+import { desktopModifier } from "../desktopShortcuts";
 import React, { useEffect, useRef, useState } from "react";
 import ottyFaceUrl from "../assets/otty-face.svg";
 import ReactDOM from "react-dom";
@@ -292,7 +293,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey && e.key.toLowerCase() === "u") {
+      if (desktopModifier(e) && !e.shiftKey && e.key.toLowerCase() === "u") {
         e.preventDefault();
         window.stark.pickFiles().then((picked) => {
           if (picked.length) onAddAttachments(picked);

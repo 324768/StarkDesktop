@@ -1,3 +1,4 @@
+import { shortcut } from "../desktopShortcuts";
 import React, { useEffect, useState } from "react";
 import {
   Archive,
@@ -680,7 +681,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               {[
                 [t("新聊天"), "⌘N"],
                 [t("新建窗口"), "⇧⌘N"],
-                [t("隐藏侧边栏 (⌘B)"), "⌘B"],
+                [t("隐藏侧边栏 (⌘B)").replace(/\s*\(⌘B\)/, ""), "⌘B"],
                 [t("设置"), "⌘,"],
                 [t("文件和文件夹"), "⌘U"],
                 [t("显示智能伙伴"), "⌥Space"],
@@ -690,7 +691,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <div key={label} className="settings-row-line">
                   <div className="settings-row-label">{label}</div>
                   <span className="soft-pill" style={{ fontFamily: '"SF Mono", ui-monospace, monospace' }}>
-                    {key}
+                    {shortcut(key)}
                   </span>
                 </div>
               ))}

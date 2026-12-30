@@ -15,6 +15,31 @@ const summarize = "总结关键结论，并列出需要进一步核实的内容�
 const outline = "把任务拆成几个步骤，列出分工和验收标准。";
 const revise = "润色刚才的文案，保留事实，删掉空话。";
 const writing = /文案|写手|作者|写作|copywriter|\bwriter\b/i;
+const specialties = [
+  { aliases: ["写文案高手", "文案高手", "写手"], existing: /文案|写手|copywriter|\bwriter\b/i },
+  { aliases: ["程序员", "开发工程师"], existing: /程序员|开发工程师|\bcoder\b/i },
+  { aliases: ["研究员"], existing: /研究员|研究助手|\bresearcher\b/i },
+  { aliases: ["审查员", "代码审查员"], existing: /审查员|代码审查|\breviewer\b/i },
+];
+
+function staffingSuffix(tail: string, members: BotProfile[]) {
+  const match = /^招募(一?[个位名]|一)?(.*)$/.exec(tail);
+  if (!match) return "";
+  const [, quantity, role] = match;
+  const available = specialties.filter(({ existing }) =>
+    !members.some(m => !m.isMain && existing.test(m.name + " " + m.role))
+  );
+  const label = available.flatMap(item => item.aliases).find(name => name.startsWith(role));
+  if (!label || label === role) return "";
+  const classifier = quantity === "一" ? "个" : quantity || role ? "" : "一个";
+  return classifier + label.slice(role.length);
+}
+
+const revisions = [
+  ...[120, 200, 500, 80].map(n => "改成" + n + "字以内"),
+  ...[30, 60, 15, 90].map(n => "改成" + n + "秒口播稿"),
+  "改成长图文，按段落给出配图建议。", "改成适合朋友圈的短文案。", "改成口语化表达，保留关键事实。",
+];
 
 // The only text copied into a completion is the user's own typed prefix.
 // Chat content selects a template, never a snippet of history or model output.
@@ -97,6 +122,7 @@ export function suggestBotPrompt({ text, messages, bot, group, members }: Sugges
     ? "围绕群目标，梳理当前进度、待解决的问题和下一步分工。"
     : starter(worker || recipient);
   let lead = "";
+  let canReviseCopy = false;
   if (worker && last?.staffedBotId) {
     lead = "让他";
   } else if (last?.role === "user") {
@@ -107,6 +133,9 @@ export function suggestBotPrompt({ text, messages, bot, group, members }: Sugges
     const topic = [single?.task, last.text, prev?.role === "user" ? prev.text : ""]
       .map(s => s?.slice(0, 800)).join(" ");
     action = nextStep(topic, true);
+    const author = worker || recipient;
+    canReviseCopy = !!last.text?.trim() && !last.staffedBotId && (last.delegation?.length || 0) <= 1 &&
+      writing.test(author.name + " " + author.role);
     if (worker) lead = "让他继续";
   }
 
@@ -115,7 +144,12 @@ export function suggestBotPrompt({ text, messages, bot, group, members }: Sugges
   const intro = /^(?:请你?|麻烦你?)?(让[他她它])?(?:帮我|给我|为我|我想)?\s*/.exec(fragment)!;
   if (intro[1] && !worker) return "";
   const tail = fragment.slice(intro[0].length);
-  const candidate = [action, ...completions].find(s => s.startsWith(tail) && s !== tail);
+  if (chief && !mention && !intro[1] && tail.startsWith("招募")) {
+    const staff = staffingSuffix(tail, visible);
+    return staff ? text + staff : "";
+  }
+  const candidates = canReviseCopy ? [action, ...completions, ...revisions] : [action, ...completions];
+  const candidate = candidates.find(s => s.startsWith(tail) && s !== tail);
   const suffix = candidate ? candidate.slice(tail.length) : postSuffix(tail);
   return suffix ? text + suffix : "";
 }

@@ -103,15 +103,17 @@ export const UsageBillingSection: React.FC<UsageBillingSectionProps> = ({
     }
   }, []);
 
+  const latestRange = React.useRef(0);
   const loadStats = useCallback(async (range: "1d" | "7d" | "30d" | "all") => {
+    const request = ++latestRange.current;
     setLoadingStats(true);
     try {
       const res = await window.stark.getUsageStats(range);
-      setStats(res);
+      if (request === latestRange.current) setStats(res);
     } catch {
       // ignore
     } finally {
-      setLoadingStats(false);
+      if (request === latestRange.current) setLoadingStats(false);
     }
   }, []);
 

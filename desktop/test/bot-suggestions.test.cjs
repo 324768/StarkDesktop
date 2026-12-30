@@ -138,3 +138,31 @@ test("past parts, failures, streaming text and internal metadata cannot drive ro
     assert.doesNotMatch(ask("", { messages: [last] }), /让他|小红书/);
   }
 });
+
+test("only explicit staffing requests to Chief complete an available specialty", () => {
+  const emptyRoster = { members: [chief] };
+  assert.equal(ask("帮我招募", emptyRoster), "帮我招募一个写文案高手");
+  assert.equal(ask("请招募一位程序", emptyRoster), "请招募一位程序员");
+  assert.equal(ask("招募一个文", emptyRoster), "招募一个文案高手");
+  assert.equal(ask("招募一个研究"), "招募一个研究员");
+  assert.equal(ask("招募一个文"), ""); // Already present.
+  for (const text of ["帮我招", "招募文案怎么写", "招募全职员工", "帮我招聘", "招募一个程序员", "给我招募海报"]) {
+    assert.equal(ask(text, emptyRoster), "", text);
+  }
+  assert.equal(ask("招募", { bot: { ...chief, autoDelegate: false } }), "");
+  assert.equal(ask("招募", { bot: analyst }), "");
+  assert.equal(ask("@文案高手 招募"), "");
+});
+
+test("length and voiceover completions require a successful writing exchange", () => {
+  const options = { messages: [completed] };
+  assert.equal(ask("改成6", options), "改成60秒口播稿");
+  assert.equal(ask("改成1", options), "改成120字以内");
+  assert.equal(ask("请帮我改成30秒", options), "请帮我改成30秒口播稿");
+  assert.equal(ask("改成200", options), "改成200字以内");
+  for (const messages of [[], [assigned], [{ ...completed, error: "失败" }], [completed, { role: "part-divider" }]]) {
+    assert.equal(ask("改成6", { messages }), "");
+  }
+  assert.equal(ask("改成60秒口播稿", options), "");
+  assert.equal(ask("改成6", { bot: analyst, messages: [completed] }), "");
+});

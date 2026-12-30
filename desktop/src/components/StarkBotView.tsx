@@ -378,14 +378,15 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
   const composerText = draft?.text || "";
   const setComposerText = (text: string) =>
     setDrafts((prev) => ({ ...prev, [chatKey]: { ...prev[chatKey], text } }));
-  const focusComposer = (position: number) => {
-    const input = textareaRef.current;
-    requestAnimationFrame(() => {
-      if (!input?.isConnected) return;
-      input.focus({ preventScroll: true });
-      input.setSelectionRange(position, position);
-    });
-  };
+  const pendingCaret = useRef<number | null>(null);
+  const focusComposer = (position: number) => { pendingCaret.current = position; };
+  React.useLayoutEffect(() => {
+    const position = pendingCaret.current;
+    if (position === null) return;
+    pendingCaret.current = null;
+    textareaRef.current?.focus({ preventScroll: true });
+    textareaRef.current?.setSelectionRange(position, position);
+  });
   const editMessage = (msg: BotChatMessage) => {
     setDrafts((prev) => ({
       ...prev,

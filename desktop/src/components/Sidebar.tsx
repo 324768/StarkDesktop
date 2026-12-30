@@ -1,3 +1,4 @@
+import { shortcut } from "../desktopShortcuts";
 import React, { useEffect, useRef, useState } from "react";
 import ReactDOM from "react-dom";
 import {
@@ -635,7 +636,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             className="icon-btn no-drag sidebar-toggle-btn"
             onClick={onCollapse}
-            title={t("隐藏侧边栏 (⌘B)")}
+            title={shortcut(t("隐藏侧边栏 (⌘B)"))}
           >
             <CodexSidebarToggleIcon size={19} />
           </button>
@@ -1847,7 +1848,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <Settings size={15} />
                 <span>{t("设置")}</span>
               </span>
-              <span className="shortcut-hint">⌘,</span>
+              <span className="shortcut-hint">{shortcut("⌘,")}</span>
             </button>
 
             <div className="menu-divider" />

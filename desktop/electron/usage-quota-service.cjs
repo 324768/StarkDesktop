@@ -911,6 +911,28 @@ function decodeSessionProjectName(fp) {
   }
 }
 
+// Log files consist mainly of streaming text. Scan for event names in bytes,
+// then decode only candidate lines. Byte offsets also identify id-less turns.
+function* usageEvents(buffer) {
+  const tags = ["turn_completed", "config_option_update", "tool_call_update"].map(s => Buffer.from(s));
+  const positions = tags.map(tag => buffer.indexOf(tag));
+  for (;;) {
+    let first = buffer.length;
+    for (const pos of positions) if (pos >= 0 && pos < first) first = pos;
+    if (first === buffer.length) return;
+    const start = first ? buffer.lastIndexOf(10, first - 1) + 1 : 0;
+    const lf = buffer.indexOf(10, first);
+    const end = lf < 0 ? buffer.length : lf;
+    for (let i = 0; i < positions.length; i++) {
+      if (positions[i] >= 0 && positions[i] < end) positions[i] = buffer.indexOf(tags[i], end + 1);
+    }
+    try {
+      const event = JSON.parse(buffer.toString("utf8", start, end).trim());
+      if (event && typeof event === "object") yield [start, event];
+    } catch { /* Incomplete or malformed JSONL record. */ }
+  }
+}
+
 function collectUsageStatistics(range = "30d") {
   const nowMs = Date.now();
   let cutoffMs = 0;
@@ -965,31 +987,13 @@ function collectUsageStatistics(range = "30d") {
     try {
       const st = fs.statSync(fp);
       mtimeMs = st.mtimeMs;
-      raw = fs.readFileSync(fp, "utf8");
+      raw = fs.readFileSync(fp);
     } catch {
       continue;
     }
     let sessionModel = "unknown";
     const projectName = decodeSessionProjectName(fp);
-    const lines = raw.split("\n");
-    for (let li = 0; li < lines.length; li++) {
-      const line = lines[li].trim();
-      if (!line) continue;
-      if (
-        !line.includes("turn_completed") &&
-        !line.includes("config_option_update") &&
-        !line.includes("usage") &&
-        !line.includes("failed") &&
-        !line.includes("error")
-      ) {
-        continue;
-      }
-      let obj;
-      try {
-        obj = JSON.parse(line);
-      } catch {
-        continue;
-      }
+    for (const [li, obj] of usageEvents(raw)) {
       const upd = obj.params?.update || obj.update || obj;
       if (upd.sessionUpdate === "config_option_update" && Array.isArray(upd.configOptions)) {
         const mOpt = upd.configOptions.find((c) => c.id === "model");
