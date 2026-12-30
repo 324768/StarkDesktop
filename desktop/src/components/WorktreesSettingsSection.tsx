@@ -16,6 +16,7 @@ import type {
   WorktreeSettingsConfig,
 } from "../types";
 import { useI18n } from "../i18n";
+import { revealInFolderLabel } from "../desktopShortcuts";
 
 interface WorktreesSettingsSectionProps {
   desktopState: DesktopState;
@@ -294,7 +295,7 @@ export const WorktreesSettingsSection: React.FC<WorktreesSettingsSectionProps> =
                   <button
                     type="button"
                     className="icon-btn"
-                    title="Finder"
+                    title={t(revealInFolderLabel)}
                     onClick={() => window.stark.openInApp(wt.path, "finder")}
                   >
                     <FolderOpen size={14} />

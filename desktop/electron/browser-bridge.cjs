@@ -118,11 +118,13 @@ class BrowserBridge extends EventEmitter {
     if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) return;
     const prev = this._readJsonList(HISTORY_FILE);
     if (prev[0] && prev[0].url === cleanUrl && Date.now() - (prev[0].visitedAt || 0) < 4000) {
-      if (title && !prev[0].title) {
-        prev[0].title = String(title).slice(0, 160);
+      // did-navigate usually arrives before Chromium has the document title.
+      const updated = String(title || "").trim().slice(0, 160);
+      if (updated && updated !== prev[0].title && updated !== cleanUrl) {
+        prev[0].title = updated;
         this._writeJsonList(HISTORY_FILE, prev);
       }
-      return;
+      return prev[0].id;
     }
     const item = {
       id: `bh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -131,6 +133,7 @@ class BrowserBridge extends EventEmitter {
       visitedAt: Date.now(),
     };
     this._writeJsonList(HISTORY_FILE, [item, ...prev].slice(0, MAX_HISTORY_ITEMS));
+    return item.id;
   }
 
   listHistory() {
@@ -389,16 +392,26 @@ class BrowserBridge extends EventEmitter {
       }
     });
 
+    let visitId;
     wc.on("did-navigate", (_evt, navUrl) => {
-      this.recordHistory(navUrl, wc.getTitle());
+      visitId = this.recordHistory(navUrl, wc.getTitle());
     });
 
     wc.on("did-navigate-in-page", (_evt, navUrl, isMainFrame) => {
-      if (isMainFrame) this.recordHistory(navUrl, wc.getTitle());
+      if (isMainFrame) visitId = this.recordHistory(navUrl, wc.getTitle());
     });
 
     wc.on("page-title-updated", (_evt, title) => {
-      this.recordHistory(wc.getURL(), title);
+      // Background tabs can change titles long after navigation. An update
+      // must never create a new visit, especially after clearing history.
+      const updated = String(title || "").trim().slice(0, 160);
+      if (!visitId || !updated) return;
+      const history = this.listHistory();
+      const visit = history.find(h => h.id === visitId && h.url === wc.getURL());
+      if (visit && updated !== visit.title && updated !== visit.url) {
+        visit.title = updated;
+        this._writeJsonList(HISTORY_FILE, history);
+      }
     });
 
     wc.on("destroyed", () => {

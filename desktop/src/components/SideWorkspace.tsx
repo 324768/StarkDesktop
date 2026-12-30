@@ -27,6 +27,8 @@ import { SideChatPane } from "./SideChatPane";
 import { BuiltInBrowserPane } from "./BuiltInBrowserPane";
 import type { GitWorktreeItem } from "../types";
 import { baseName, normPath, parentPath } from "../projectPath";
+import { revealInFolderLabel } from "../desktopShortcuts";
+import { useI18n } from "../i18n";
 
 function stripAnsi(str: string): string {
   return str
@@ -112,8 +114,10 @@ const EmbeddedTerminal: React.FC<{ tabId: string; cwd: string }> = ({ tabId, cwd
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
             if (e.key === "Enter") {
               e.preventDefault();
+              if (e.repeat) return;
               window.stark.terminalWrite(tabId, input + "\n");
               if (input.trim()) setHist((h) => [input, ...h.slice(0, 49)]);
               setHistIdx(-1);
@@ -157,7 +161,10 @@ const FileExplorerView: React.FC<{ cwd: string; onOpenFile: (path: string) => vo
   }, [cwd]);
 
   useEffect(() => {
-    window.stark.readDir(curDir).then(setEntries);
+    let current = true;
+    setEntries([]);
+    window.stark.readDir(curDir).then(list => { if (current) setEntries(list); }).catch(() => {});
+    return () => { current = false; };
   }, [curDir]);
 
   const parent = parentPath(curDir);
@@ -212,12 +219,15 @@ const FileExplorerView: React.FC<{ cwd: string; onOpenFile: (path: string) => vo
 };
 
 const FileCodeView: React.FC<{ filePath: string }> = ({ filePath }) => {
+  const { t } = useI18n();
+  const [truncated, setTruncated] = useState(false);
   const [content, setContent] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     setContent("");
+    setTruncated(false);
     setError(null);
     window.stark.readFile(filePath).then((res) => {
       if (!active) return;
@@ -225,13 +235,14 @@ const FileCodeView: React.FC<{ filePath: string }> = ({ filePath }) => {
       else {
         setError(null);
         setContent(res.content || "");
+        setTruncated(Boolean(res.truncated));
       }
     }).catch(() => { if (active) setError("文件读取失败，请重新打开。"); });
     return () => { active = false; };
   }, [filePath]);
 
   const syntax = useSyntax(!!content);
-  const preview = content.slice(0, 120000);
+  const preview = content.slice(0, 120000).replace(/[\uD800-\uDBFF]$/, "");
   const highlighted = React.useMemo(() => {
     if (!syntax || !preview) return null;
     try {
@@ -255,15 +266,20 @@ const FileCodeView: React.FC<{ filePath: string }> = ({ filePath }) => {
           alignItems: "center",
         }}
       >
-        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{filePath}</span>
+        <span title={filePath} style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{filePath}</span>
         <button
           className="btn-secondary"
-          style={{ padding: "3px 8px", fontSize: 11.5 }}
+          style={{ padding: "3px 8px", fontSize: 11.5, flexShrink: 0 }}
           onClick={() => window.stark.openInApp(filePath, "finder")}
         >
-          在 Finder 中显示
+          {t(revealInFolderLabel)}
         </button>
       </div>
+      {(truncated || preview.length < content.length) && (
+        <div role="status" style={{ padding: "4px 12px", fontSize: 12, color: "var(--text-secondary)" }}>
+          {t("仅显示部分内容")}
+        </div>
+      )}
       {error ? (
         <div style={{ padding: 16, color: "var(--danger-fg)", fontSize: 13 }}>{error}</div>
       ) : (
@@ -373,32 +389,41 @@ export const SideWorkspace: React.FC<SideWorkspaceProps> = ({
   const [expanded, setExpanded] = useState(false);
   const [omniQuery, setOmniQuery] = useState("");
   const [fileResults, setFileResults] = useState<string[]>([]);
+  const fileSearch = useRef<Promise<string[]> | null>(null);
   const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
 
   useEffect(() => {
-    if (!omniQuery.trim() || /^https?:\/\//i.test(omniQuery.trim())) {
-      setFileResults([]);
-      return;
-    }
-    let alive = true;
-    window.stark.listFiles(activeCwd, omniQuery.trim()).then((list) => {
-      if (alive) setFileResults(list.slice(0, 10));
+    const query = omniQuery.trim();
+    setFileResults([]);
+    if (!query || /^https?:\/\//i.test(query)) return;
+    const search = window.stark.listFiles(activeCwd, query).then(list => {
+      // README.md can be both a project file and a domain. Prefer exact
+      // filenames, including when Enter was pressed before the IPC reply.
+      const exact = list.findIndex(rel => baseName(rel).toLowerCase() === query.toLowerCase());
+      if (exact > 0) list.unshift(...list.splice(exact, 1));
+      return list.slice(0, 10);
+    }).catch(() => []);
+    fileSearch.current = search;
+    search.then(results => {
+      if (fileSearch.current === search) setFileResults(results);
     });
-    return () => {
-      alive = false;
-    };
-  }, [omniQuery, activeCwd]);
+    return () => { fileSearch.current = null; };
+  }, [omniQuery, activeCwd, activeTab?.id]);
 
-  const handleOmniSubmit = () => {
+  const handleOmniSubmit = async () => {
     const q = omniQuery.trim();
     if (!q || !activeTab) return;
+    const pending = fileSearch.current;
+    const results = pending ? await pending : [];
+    if (pending !== fileSearch.current) return;
+    const exact = results.length && baseName(results[0]).toLowerCase() === q.toLowerCase();
     if (
       /^https?:\/\//i.test(q) ||
       /^(localhost|127\.0\.0\.1)(:\d+)?(\/.*)?$/i.test(q) ||
-      /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/.*)?$/i.test(q)
+      (!exact && /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/.*)?$/i.test(q))
     ) {
       const url = /^https?:\/\//i.test(q)
         ? q
@@ -411,8 +436,8 @@ export const SideWorkspace: React.FC<SideWorkspaceProps> = ({
         url,
       });
       setOmniQuery("");
-    } else if (fileResults.length > 0) {
-      const full = `${activeCwd.replace(/\/+$/, "")}/${fileResults[0]}`;
+    } else if (results.length > 0) {
+      const full = `${activeCwd.replace(/\/+$/, "")}/${results[0]}`;
       onUpdateTab(activeTab.id, { kind: "file-view", title: baseName(full), filePath: full });
       setOmniQuery("");
     }
@@ -554,6 +579,7 @@ export const SideWorkspace: React.FC<SideWorkspaceProps> = ({
                 value={omniQuery}
                 onChange={(e) => setOmniQuery(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || e.repeat) return;
                   if (e.key === "Enter") handleOmniSubmit();
                 }}
               />

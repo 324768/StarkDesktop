@@ -1,4 +1,4 @@
-import { desktopModifier } from "../desktopShortcuts";
+import { desktopModifier, shortcut } from "../desktopShortcuts";
 import React, { useEffect, useRef, useState } from "react";
 import ottyFaceUrl from "../assets/otty-face.svg";
 import ReactDOM from "react-dom";
@@ -231,6 +231,10 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composing = useRef(false);
+  const picking = useRef(false);
+  const draftSetter = useRef(onChange);
+  draftSetter.current = onChange;
   const prevQuoteCountRef = useRef<number>(quotes.length);
 
   // Auto-focus main composer right after a quote is added ("添加到对话") so pressing Enter sends immediately
@@ -283,37 +287,53 @@ export const Composer: React.FC<ComposerProps> = ({
     }
     setHasMention(true);
     let alive = true;
+    setMentionMatches([]);
     window.stark.listFiles(activeCwd, match[1]).then((files) => {
       if (alive) setMentionMatches(files.slice(0, 8));
-    });
+    }).catch(() => { if (alive) setHasMention(false); });
     return () => {
       alive = false;
     };
   }, [value, activeCwd]);
 
+  const pickFiles = async () => {
+    if (picking.current) return;
+    picking.current = true;
+    try {
+      const picked = await window.stark.pickFiles();
+      if (picked.length) onAddAttachments(picked);
+    } catch {
+      onShowToast?.(t("选择文件失败，请重试。"));
+    } finally {
+      picking.current = false;
+    }
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (desktopModifier(e) && !e.shiftKey && e.key.toLowerCase() === "u" && !document.querySelector("dialog[open]")) {
+      if (desktopModifier(e) && !e.shiftKey && e.key.toLowerCase() === "u" && !document.querySelector("dialog[open]") &&
+          !(e.target instanceof Element && e.target !== textareaRef.current && e.target.closest("input,textarea,.side-chat-pane"))) {
         e.preventDefault();
-        window.stark.pickFiles().then((picked) => {
-          if (picked.length) onAddAttachments(picked);
-        });
+        if (!e.repeat && !composing.current) void pickFiles();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onAddAttachments]);
+  }, [onAddAttachments, onShowToast]);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const voiceStartAtRef = useRef<number>(0);
   const voiceTranscriptRef = useRef<string>("");
+  const captureId = useRef(0);
+  const voiceSend = useRef<string | null>(null);
   const voiceActiveRef = useRef<boolean>(false);
   voiceActiveRef.current = voiceActive;
 
   const normalizedVoice = normalizeVoiceConfig(voiceConfig);
 
   const stopVoiceCapture = (saveClip = true) => {
+    captureId.current++;
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     rafRef.current = null;
     if (recognitionRef.current) {
@@ -380,6 +400,7 @@ export const Composer: React.FC<ComposerProps> = ({
   useEffect(() => () => stopVoiceCapture(false), []);
 
   const startVoiceCapture = async () => {
+    const id = ++captureId.current;
     setPopover("none");
     setVoiceTranscript("");
     voiceTranscriptRef.current = "";
@@ -404,6 +425,7 @@ export const Composer: React.FC<ComposerProps> = ({
         rec.continuous = true;
         rec.interimResults = true;
         rec.onresult = (event: any) => {
+          if (id !== captureId.current) return;
           let txt = "";
           for (let i = 0; i < event.results.length; i++) {
             txt += event.results[i][0].transcript;
@@ -428,7 +450,12 @@ export const Composer: React.FC<ComposerProps> = ({
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
       } catch {
+        if (id !== captureId.current || audioConstraint === true) throw new Error();
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
+      if (id !== captureId.current) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
       }
       mediaStreamRef.current = stream;
 
@@ -464,7 +491,12 @@ export const Composer: React.FC<ComposerProps> = ({
       };
       tick();
     } catch {
+      if (id !== captureId.current) return;
       setVoiceBars(Array(56).fill(3));
+      if (!recognitionRef.current) {
+        stopVoiceCapture(false);
+        onShowToast?.(t("无法启动语音输入，请检查麦克风权限。"));
+      }
     }
   };
 
@@ -491,10 +523,13 @@ export const Composer: React.FC<ComposerProps> = ({
           const file = item.getAsFile();
           if (!file) continue;
           const reader = new FileReader();
+          const failed = () => onShowToast?.(t("粘贴图片失败，请重试。"));
+          reader.onerror = failed;
           reader.onload = async () => {
             if (typeof reader.result === "string") {
-              const saved = await window.stark.saveSketch(reader.result);
+              const saved = await window.stark.saveSketch(reader.result).catch(() => null);
               if (saved?.path) onAddAttachments([saved.path]);
+              else failed();
             }
           };
           reader.readAsDataURL(file);
@@ -508,14 +543,18 @@ export const Composer: React.FC<ComposerProps> = ({
       const threshold = Math.max(500, Number(powertoolsConfig.longPasteThreshold) || 4000);
       if (plain.length >= threshold) {
         e.preventDefault();
-        try {
-          const saved = await window.stark.powertoolsSavePaste(plain);
-          if (saved?.path) {
-            onAddAttachments([saved.path]);
-            onShowToast?.(`超长文本（${plain.length} 字符）已自动转为 .txt 附件`);
-          }
-        } catch {
-          // fallback: ignore
+        const el = e.currentTarget;
+        const { selectionStart, selectionEnd } = el;
+        const saved = await window.stark.powertoolsSavePaste(plain).catch(() => null);
+        if (saved?.ok && saved.path) {
+          onAddAttachments([saved.path]);
+          onShowToast?.(`超长文本（${plain.length} 字符）已自动转为 .txt 附件`);
+        } else if (el === textareaRef.current && draftSetter.current === onChange && el.value === value) {
+          el.setRangeText(plain, selectionStart, selectionEnd, "end");
+          onChange(el.value);
+          onShowToast?.(t("转为附件失败，已粘贴原文。"));
+        } else {
+          onShowToast?.(t("转为附件失败，草稿已更改，请重新粘贴。"));
         }
       }
     }
@@ -540,6 +579,14 @@ export const Composer: React.FC<ComposerProps> = ({
     }
     onSend({ attachments, planMode, goalMode });
   };
+
+  // Wait for the controlled draft and its send callback to agree on the text.
+  useEffect(() => {
+    if (voiceActive || voiceSend.current === null) return;
+    const expected = voiceSend.current;
+    voiceSend.current = null;
+    if (expected === value) triggerSend();
+  }, [voiceActive, value]);
 
   const insertFileMention = (relPath: string) => {
     const next = value.replace(/(^|\s)@([^\s@]*)$/, `$1@${relPath} `);
@@ -618,8 +665,9 @@ export const Composer: React.FC<ComposerProps> = ({
               const txt = voiceTranscript.trim();
               stopVoiceCapture();
               if (txt) {
-                onChange(txt);
-                setTimeout(() => onSend({ attachments, planMode, goalMode }), 30);
+                const next = value ? value + " " + txt : txt;
+                voiceSend.current = next;
+                onChange(next);
               }
             }}
             title={t("停止并发送")}
@@ -995,17 +1043,16 @@ export const Composer: React.FC<ComposerProps> = ({
               <div style={{ padding: "4px 10px", fontSize: 12, color: "var(--text-muted)" }}>{t("添加")}</div>
               <button
                 className="menu-item"
-                onClick={async () => {
+                onClick={() => {
                   setPopover("none");
-                  const picked = await window.stark.pickFiles();
-                  if (picked.length) onAddAttachments(picked);
+                  void pickFiles();
                 }}
               >
                 <span className="menu-item-left">
                   <Paperclip size={15} />
                   <span>{t("文件和文件夹")}</span>
                 </span>
-                <span className="shortcut-hint">⌘U</span>
+                <span className="shortcut-hint">{shortcut("⌘U")}</span>
               </button>
 
               <button
@@ -1261,9 +1308,13 @@ export const Composer: React.FC<ComposerProps> = ({
               onChange(next);
             }}
             onPaste={handlePaste}
+            onCompositionStart={() => { composing.current = true; }}
+            onCompositionEnd={() => { composing.current = false; }}
+            onBlur={() => { composing.current = false; }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !composing.current) {
                 e.preventDefault();
+                if (e.keyCode === 229 || e.repeat) return;
                 triggerSend(Boolean(e.metaKey || e.ctrlKey));
               }
             }}
@@ -1359,8 +1410,8 @@ export const Composer: React.FC<ComposerProps> = ({
                       onClick={() => triggerSend(false)}
                       title={
                         followUpMode === "queue"
-                          ? t("加入队列 (Enter) · ⌘↵ 立即引导")
-                          : t("引导当前运行 (Enter) · ⌘↵ 加入队列")
+                          ? shortcut(t("加入队列 (Enter) · ⌘↵ 立即引导"))
+                          : shortcut(t("引导当前运行 (Enter) · ⌘↵ 加入队列"))
                       }
                     >
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -1372,7 +1423,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   <button
                     type="button"
                     className="om-action-btn responding"
-                    onClick={onCancel}
+                    onClick={e => { if (e.detail < 2) onCancel(); }}
                     title={t("停止生成")}
                   >
                     <svg viewBox="0 0 24 24" fill="currentColor">

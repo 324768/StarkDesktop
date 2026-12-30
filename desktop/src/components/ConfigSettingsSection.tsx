@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { AgentConfigSettings, AppInfo, DesktopState } from "../types";
 import { useI18n } from "../i18n";
+import { revealInFolderLabel } from "../desktopShortcuts";
 
 interface ConfigSettingsSectionProps {
   desktopState: DesktopState;
@@ -616,7 +617,7 @@ export const ConfigSettingsSection: React.FC<ConfigSettingsSectionProps> = ({
                 >
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                     <FolderOpen size={13.5} />
-                    {t("在 Finder 中打开")}
+                    {t(revealInFolderLabel)}
                   </span>
                 </button>
                 <button

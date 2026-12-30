@@ -123,6 +123,10 @@ Windows 开发版默认使用仓库同级的 `<仓库名>-Data` 目录。本机�
 
 ## 本地验证
 
+完整 Windows 桌面回归可以在 `desktop` 目录运行 `./scripts/test-windows.ps1 -Rounds 3 -LiveDesktop`。需要本机 ACP 后端、Playwright Core 和 Chromium。依赖和日志说明见 [Windows 三轮回归记录](WINDOWS-REGRESSION.md)。实窗测试会短暂激活专用表单。省略 `-LiveDesktop` 可以跳过需要前台输入的测试。
+
+只检查类型和常规用例时，使用以下命令。
+
 ```powershell
 node .\node_modules\typescript\bin\tsc --noEmit
 node --test test/*.test.cjs

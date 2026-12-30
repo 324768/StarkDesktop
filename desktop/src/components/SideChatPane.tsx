@@ -18,6 +18,8 @@ import { CodexMarkdown } from "./CodexMarkdown";
 import { PowerSlider } from "./PowerSlider";
 import { QuoteDetailTrigger } from "./QuoteDetailPopover";
 import { useI18n } from "../i18n";
+import { baseName } from "../projectPath";
+import { desktopModifier, shortcut } from "../desktopShortcuts";
 
 const SIDE_APPROVAL_OPTIONS: Array<{
   id: ApprovalMode;
@@ -47,12 +49,6 @@ const SIDE_APPROVAL_OPTIONS: Array<{
 
 function uid(prefix = "sc"): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-}
-
-function baseName(p: string): string {
-  const clean = (p || "").replace(/\/+$/, "");
-  const idx = clean.lastIndexOf("/");
-  return idx >= 0 ? clean.slice(idx + 1) : clean;
 }
 
 interface SideChatPaneProps {
@@ -97,6 +93,11 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<string[]>([]);
   const [isRunning, setIsRunning] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [notice, setNotice] = useState("");
+  const turnRef = useRef<{ submitted: boolean; stopped: boolean; cancelling: boolean } | null>(null);
+  const picking = useRef(false);
+  const composing = useRef(false);
   const [sideSessionId, setSideSessionId] = useState<string | null>(
     () => savedRecord?.sessionId || null
   );
@@ -185,6 +186,8 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
   useEffect(() => {
     const unsub = window.stark.onAcpNotification(({ method, params }) => {
       if (method !== "session/update" || !params) return;
+      // Loading a persisted session can replay the previous turn's history.
+      if (!turnRef.current?.submitted || turnRef.current.stopped) return;
       if (!sessionRef.current || params.sessionId !== sessionRef.current) return;
       const update = params.update;
       if (!update) return;
@@ -270,10 +273,47 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
     }
   };
 
+  const pickFiles = async () => {
+    if (picking.current) return;
+    picking.current = true;
+    try {
+      const files = await window.stark.pickFiles();
+      if (files?.length) setAttachments(prev => Array.from(new Set([...prev, ...files])));
+    } catch {
+      setNotice(t("选择文件失败，请重试。"));
+    } finally {
+      picking.current = false;
+    }
+  };
+
+  const stop = async () => {
+    const turn = turnRef.current;
+    if (!turn || turn.stopped || turn.cancelling) return;
+    setStopping(true);
+    setNotice("");
+    // A pending load/create cannot be cancelled via ACP. Block the prompt locally.
+    if (!turn.submitted || !sessionRef.current) {
+      turn.stopped = true;
+      return;
+    }
+    turn.cancelling = true;
+    const result = await window.stark.cancelSession(sessionRef.current).catch(() => null);
+    if (turnRef.current !== turn) return;
+    if (result?.ok) turn.stopped = true;
+    else {
+      turn.cancelling = false;
+      setStopping(false);
+      setNotice(t("停止失败，请重试。"));
+    }
+  };
+
   const handleSend = async () => {
     const raw = input.trim();
     const quote = pendingQuote.trim();
-    if (isRunning || (!raw && !quote && attachments.length === 0)) return;
+    if (turnRef.current || isRunning || (!raw && !quote && attachments.length === 0)) return;
+    const turn = { submitted: false, stopped: false, cancelling: false };
+    turnRef.current = turn;
+    setNotice("");
 
     const promptParts: string[] = [];
     if (quote) {
@@ -291,7 +331,7 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
     const userBubble: ChatMessage = {
       id: uid("su"),
       role: "user",
-      text: raw || "请解释一下上面这段引用内容",
+      text: raw || (quote ? t("请解释一下上面这段引用内容") : ""),
       quotes: quote
         ? [{ id: uid("sq"), messageId: "main", quoteText: quote, comment: "", createdAt: Date.now() }]
         : undefined,
@@ -331,7 +371,7 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
         }
       }
 
-      if (!sid) {
+      if (!sid && !turn.stopped) {
         // Give the side chat concise context from the main thread (and any prior side-chat turns)
         const recentContext = mainMessages
           .filter((m) => m.role === "user" || m.role === "assistant")
@@ -359,6 +399,7 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
           approvalMode: sideApproval,
           rules: sideRules,
         });
+        if (!created?.sessionId) throw new Error(t("引擎未返回会话 ID"));
         sid = created.sessionId;
         sessionRef.current = sid;
         sessionLoadedInBackendRef.current = true;
@@ -388,13 +429,18 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
         }
       }
 
+      if (turn.stopped) throw new Error(t("已停止生成"));
+      turn.submitted = true;
       await window.stark.sendPrompt({ sessionId: sid!, text: fullPrompt });
       const elapsed = Date.now() - startedAt;
       setMessages((prev) => {
         const list = [...prev];
         const last = list[list.length - 1];
         if (last && last.role === "assistant") {
-          list[list.length - 1] = { ...last, streaming: false, durationMs: elapsed };
+          list[list.length - 1] = {
+            ...last, streaming: false, durationMs: elapsed,
+            text: last.text || (turn.stopped || turn.cancelling ? t("已停止生成") : ""),
+          };
         }
         persistSnapshot(list, sid);
         return list;
@@ -407,13 +453,16 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
           list[list.length - 1] = {
             ...last,
             streaming: false,
-            error: err?.message || String(err),
+            text: last.text || (turn.stopped ? t("已停止生成") : ""),
+            error: turn.stopped ? undefined : err?.message || String(err),
           };
         }
         persistSnapshot(list, sessionRef.current);
         return list;
       });
     } finally {
+      turnRef.current = null;
+      setStopping(false);
       setIsRunning(false);
     }
   };
@@ -564,6 +613,7 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
 
       {/* Embedded Codex Side Chat Composer (Screenshot 6 bottom-right) */}
       <div className="side-chat-composer-wrap">
+        {notice && <div role="alert" style={{ fontSize: 12, color: "var(--danger-fg)" }}>{notice}</div>}
         <div className="side-chat-composer-box">
           {(pendingQuote || attachments.length > 0) && (
             <div className="side-chat-quote-strip">
@@ -617,10 +667,17 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
             placeholder={t("和 S.T.A.R.K. 一起工作")}
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onCompositionStart={() => { composing.current = true; }}
+            onCompositionEnd={() => { composing.current = false; }}
+            onBlur={() => { composing.current = false; }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              if (composing.current || e.nativeEvent.isComposing) return;
+              if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                handleSend();
+                if (e.keyCode !== 229 && !e.repeat) void handleSend();
+              } else if (desktopModifier(e.nativeEvent) && !e.shiftKey && e.key.toLowerCase() === "u") {
+                e.preventDefault();
+                if (!e.repeat) void pickFiles();
               }
             }}
           />
@@ -630,13 +687,8 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
               <button
                 type="button"
                 className="composer-plus-btn"
-                onClick={async () => {
-                  const files = await window.stark.pickFiles();
-                  if (files?.length) {
-                    setAttachments((prev) => Array.from(new Set([...prev, ...files])));
-                  }
-                }}
-                title="添加文件"
+                onClick={pickFiles}
+                title={t("添加文件") + " (" + shortcut("⌘U") + ")"}
               >
                 <Plus size={15} />
               </button>
@@ -722,8 +774,9 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
                   type="button"
                   className="send-circle-btn stop"
                   style={{ width: 28, height: 28 }}
-                  onClick={() => sessionRef.current && window.stark.cancelSession(sessionRef.current)}
-                  title={t("停止生成")}
+                  disabled={stopping}
+                  onClick={e => { if (e.detail < 2) void stop(); }}
+                  title={stopping ? t("正在停止…") : t("停止生成")}
                 >
                   <Square size={10} fill="currentColor" />
                 </button>

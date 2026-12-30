@@ -12,7 +12,7 @@ const SYSTEM = [
   "Read again only when the task requires an update. If the requested operation already succeeded, return done immediately. Do not claim unobserved effects.",
   "Use only the following actions. Do not invent handles, control ids, text or credentials.",
   '{"op":"windows"} returns window titles and hwnd strings. {"op":"open","app":"calculator|notepad|explorer|paint|settings"} launches an app.',
-  '{"op":"inspect","hwnd":"..."} returns named controls and ids. {"op":"click","hwnd":"...","id":"..."} activates a control.',
+  '{"op":"inspect","hwnd":"..."} returns named controls with short ids. {"op":"click","hwnd":"...","id":"R1"} activates the exact id from the latest inspection.',
   '{"op":"focus","hwnd":"..."}, {"op":"type","hwnd":"...","text":"single line for focused editor"}, {"op":"scroll","hwnd":"...","direction":"up|down"}.',
   '{"op":"key","hwnd":"...","key":"enter|tab|escape|up|down|left|right|backspace|ctrl+a|ctrl+c|ctrl+v|ctrl+s|ctrl+f"}.',
   "Never use a shell or type commands to run programs. After opening an app, check windows if you need its handle.",
@@ -26,7 +26,7 @@ const fields = {
   type: ["hwnd", "text"], key: ["hwnd", "key"], scroll: ["hwnd", "direction"], done: ["text"],
 };
 
-function parseAction(text) {
+function parseAction(text, controls) {
   const fenced = /^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i.exec(text);
   let data;
   try {
@@ -39,9 +39,40 @@ function parseAction(text) {
   }
   const action = { op: data.op };
   for (const name of fields[data.op]) action[name] = data[name];
+  if (action.op === "click" && typeof action.id === "string" && action.id.startsWith("R")) {
+    const control = controls.get(action.id);
+    action.id = control?.hwnd === action.hwnd ? control?.id : undefined;
+  }
   const ok = action.op === "done" ? typeof action.text === "string" && action.text.trim() : valid(action);
   if (!ok) throw new Error("模型返回的操作参数无效，请检查步骤后重试。");
   return action;
+}
+
+// Keep full UI Automation ids local. Never guess a match by name, prefix or
+// position when a model miscopies an id. The engine still checks the current
+// observation and asks the user before executing a click.
+function encodeSteps(input, references) {
+  const controls = new Map();
+  const ref = (hwnd, id) => {
+    const key = hwnd + ":" + id;
+    if (!references.has(key)) references.set(key, "R" + (references.size + 1));
+    return references.get(key);
+  };
+  const steps = input.steps?.map(step => {
+    const { action, result } = step;
+    if (action.op === "windows" || action.op === "inspect") controls.clear();
+    if (action.op === "inspect" && Array.isArray(result?.controls)) {
+      const listed = result.controls.map(control => {
+        const id = ref(action.hwnd, control.id);
+        controls.set(id, { hwnd: action.hwnd, id: control.id });
+        return { ...control, id };
+      });
+      return { action, result: { ...result, controls: listed } };
+    }
+    if (action.op === "click") return { action: { ...action, id: ref(action.hwnd, action.id) }, result };
+    return step;
+  });
+  return { request: JSON.stringify({ ...input, steps }), controls };
 }
 
 function createPlanner(store, proxy, fetchImpl = fetch, isCurrent = () => true) {
@@ -59,6 +90,9 @@ function createPlanner(store, proxy, fetchImpl = fetch, isCurrent = () => true) 
   // The provider store can be a snapshot. Rebinding the proxy's authorization
   // callback also invalidates a pending step when the URL did not change.
   const authorization = proxy.authorize;
+  // This planner is scoped to one task. Keep references stable as older
+  // observations roll out of the six-step history.
+  const references = new Map();
   const check = signal => {
     signal.throwIfAborted();
     const active = store.providers.find(p => p.id === store.activeProviderId);
@@ -72,7 +106,7 @@ function createPlanner(store, proxy, fetchImpl = fetch, isCurrent = () => true) 
     label: client.label,
     async next(input, signal) {
       check(signal);
-      const request = JSON.stringify(input);
+      const { request, controls } = encodeSteps(input, references);
       let text;
       try {
         text = await client.complete(SYSTEM, request, signal);
@@ -86,7 +120,7 @@ function createPlanner(store, proxy, fetchImpl = fetch, isCurrent = () => true) 
         text = await client.complete(SYSTEM, request, signal, { stream: true });
       }
       check(signal);
-      return parseAction(text);
+      return parseAction(text, controls);
     },
   };
 }

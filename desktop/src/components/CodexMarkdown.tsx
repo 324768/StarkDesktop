@@ -1,5 +1,5 @@
-import React, { useCallback, useMemo } from "react";
-import { marked } from "marked";
+import React, { useCallback, useMemo, useRef } from "react";
+import { marked, type Token, type Tokens } from "marked";
 import { useSyntax } from "../useSyntax";
 
 marked.setOptions({ breaks: true, gfm: true });
@@ -99,9 +99,46 @@ const COPY_SVG = `<svg width="14.5" height="14.5" viewBox="0 0 24 24" fill="none
 
 const CHECK_SVG = `<svg width="14.5" height="14.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
 
-export function renderCodexMarkdown(md: string, syntax?: typeof import("../syntax")): string {
+// Strip formatting tokens only. Punctuation in identifiers, prose and code is data.
+export function plainReplyText(md: string): string {
+  function flatten(tokens: Token[]): string {
+    return tokens.map((token): string => {
+      switch (token.type) {
+        case "br": return "\n";
+        case "space": return token.raw;
+        case "code": return token.text + (token.raw.endsWith("\n") ? "\n" : "");
+        case "heading":
+        case "paragraph":
+        case "blockquote":
+          return flatten(token.tokens ?? []) + (token.raw.endsWith("\n") ? "\n" : "");
+        case "list": return token.items.map((item: Tokens.ListItem, i: number) => {
+          const prefix = token.ordered ? (Number(token.start) + i) + ". " : "• ";
+          return prefix + (item.task ? (item.checked ? "[x] " : "[ ] ") : "") + flatten(item.tokens);
+        }).join("\n") + "\n";
+        case "table": return [token.header, ...token.rows].map(row =>
+          row.map((cell: Tokens.TableCell) => flatten(cell.tokens)).join("\t")
+        ).join("\n") + "\n";
+        case "link":
+        case "image": {
+          const label = flatten(token.tokens ?? []);
+          return label && label !== token.href ? label + " (" + token.href + ")" : token.href;
+        }
+        default:
+          if ("tokens" in token && token.tokens) return flatten(token.tokens);
+          return "text" in token ? token.text : token.raw;
+      }
+    }).join("");
+  }
+  return flatten(marked.lexer(md)).trimEnd();
+}
+
+export function renderCodexMarkdown(md: string, syntax?: typeof import("../syntax"), wrapped?: Set<number>): string {
   const renderer = new marked.Renderer();
+  let nextIndex = 0;
   renderer.code = ({ text, lang }) => {
+    const index = nextIndex++;
+    const wrap = !!wrapped?.has(index);
+    const wrapLabel = wrap ? "取消自动换行" : "自动换行";
     const cleanLang = (lang || "").trim().split(/\s+/)[0];
     let highlighted: string | undefined;
     let detected: string | undefined;
@@ -118,11 +155,11 @@ export function renderCodexMarkdown(md: string, syntax?: typeof import("../synta
     const encoded = encodeRawCode(text);
 
     return (
-      `<div class="codex-code-block" data-raw-code="${encoded}">` +
+      `<div class="codex-code-block${wrap ? " wrapped" : ""}" data-code-index="${index}" data-raw-code="${encoded}">` +
       `<div class="codex-code-header">` +
       `<span class="codex-code-lang">${CODE_TAG_SVG}<span>${escapeHtmlAttr(label)}</span></span>` +
       `<div class="codex-code-actions">` +
-      `<button type="button" class="codex-code-btn" data-code-action="wrap" title="自动换行" aria-label="自动换行">${WRAP_SVG}</button>` +
+      `<button type="button" class="codex-code-btn${wrap ? " active" : ""}" data-code-action="wrap" title="${wrapLabel}" aria-label="${wrapLabel}" aria-pressed="${wrap}">${WRAP_SVG}</button>` +
       `<button type="button" class="codex-code-btn" data-code-action="copy" title="复制代码" aria-label="复制代码">` +
       `<span class="codex-copy-icon">${COPY_SVG}</span>` +
       `<span class="codex-check-icon">${CHECK_SVG}</span>` +
@@ -148,9 +185,10 @@ export const CodexMarkdown: React.FC<CodexMarkdownProps> = ({
   style,
 }) => {
   const syntax = useSyntax(/\x60{3}|~{3}|^(?: {4}|\t)/m.test(markdown));
-  const html = useMemo(() => renderCodexMarkdown(markdown, syntax), [markdown, syntax]);
+  const wrapped = useRef(new Set<number>());
+  const html = useMemo(() => renderCodexMarkdown(markdown, syntax, wrapped.current), [markdown, syntax]);
 
-  const handleClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+  const handleClick = useCallback(async (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
     if (!target) return;
 
@@ -165,8 +203,13 @@ export const CodexMarkdown: React.FC<CodexMarkdownProps> = ({
       e.preventDefault();
       e.stopPropagation();
       const isWrapped = block.classList.toggle("wrapped");
+      const index = Number(block.dataset.codeIndex);
+      if (isWrapped) wrapped.current.add(index);
+      else wrapped.current.delete(index);
       btn.classList.toggle("active", isWrapped);
       btn.title = isWrapped ? "取消自动换行" : "自动换行";
+      btn.setAttribute("aria-pressed", String(isWrapped));
+      btn.setAttribute("aria-label", btn.title);
       return;
     }
 
@@ -175,18 +218,23 @@ export const CodexMarkdown: React.FC<CodexMarkdownProps> = ({
       e.stopPropagation();
       const encoded = block.getAttribute("data-raw-code") || "";
       const raw = decodeRawCode(encoded);
-      if (window.stark?.copyText) {
-        window.stark.copyText(raw).catch(() => {
-          navigator.clipboard?.writeText(raw).catch(() => {});
-        });
-      } else {
-        navigator.clipboard?.writeText(raw).catch(() => {});
-      }
-      btn.classList.add("copied");
+      btn.disabled = true;
+      const result = await window.stark?.copyText?.(raw).catch(() => undefined);
+      const copied = result?.ok ?? await navigator.clipboard?.writeText(raw).then(() => true).catch(() => false);
+      if (!btn.isConnected) return;
+      btn.disabled = false;
+      btn.classList.toggle("copied", !!copied);
+      btn.title = copied ? "已复制代码" : "复制失败，请重试。";
+      btn.setAttribute("aria-label", btn.title);
+      const icon = btn.querySelector(".codex-copy-icon");
+      if (!copied && icon) icon.textContent = "!";
       const prevTimer = Number(btn.getAttribute("data-copy-timer") || "0");
       if (prevTimer) window.clearTimeout(prevTimer);
       const timer = window.setTimeout(() => {
         btn.classList.remove("copied");
+        if (icon) icon.innerHTML = COPY_SVG;
+        btn.title = "复制代码";
+        btn.setAttribute("aria-label", btn.title);
         btn.removeAttribute("data-copy-timer");
       }, 1600);
       btn.setAttribute("data-copy-timer", String(timer));

@@ -92,6 +92,15 @@ function localModel() {
   const fixture = { requests, failures, hold: false };
   fixture.server = http.createServer(async (req, res) => {
     try {
+      if (req.url === "/stark-browser") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        return res.end('<title>本地浏览器测试</title><link rel="icon" href="data:,"><p>仅本机测试</p>');
+      }
+      if (req.url === "/favicon.ico") { res.writeHead(204); return res.end(); }
+      if (req.url === "/api/usage/token/") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ data: { total_available: 1500000, total_used: 500000 } }));
+      }
       if (req.url === "/v1/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
         return res.end(JSON.stringify({ data: models.map(id => ({ id })) }));
@@ -113,7 +122,7 @@ function localModel() {
         const { steps } = JSON.parse(last);
         const action = [
           { op: "windows" }, { op: "inspect", hwnd: "731" },
-          { op: "click", hwnd: "731", id: "a".repeat(24) }, { op: "done", text: "测试按钮已点击" },
+          { op: "click", hwnd: "731", id: steps[1]?.result?.controls[0].id }, { op: "done", text: "测试按钮已点击" },
         ][steps.length];
         assert.ok(action);
         requests.push({ phase: "FREEDIVE", op: action.op });
@@ -513,6 +522,12 @@ async function main() {
     console.log("Windows Ctrl+B toggled the sidebar both ways");
     const profile = await page.evaluate(() => window.stark.getAppInfo());
     assert.equal(profile.starkDir, path.join(home, ".stark"));
+    if (process.argv.includes("--workspace")) {
+      await require("./workspace-electron.cjs")({ app, page, fixture, cwd, home });
+      assert.deepEqual(fixture.failures, []);
+      console.log("PASS");
+      return;
+    }
     if (process.argv.includes("--freedive")) {
       await require("./freedive-electron.cjs")({ app, page, fixture });
       assert.deepEqual(fixture.failures, []);
@@ -549,6 +564,6 @@ async function main() {
 }
 
 main().catch(err => {
-  console.error(err.message.slice(0, 800), err.stack?.split("\n").filter(l => l.includes("chief-electron")).slice(-3));
+  console.error(err.message.slice(0, 800), err.stack?.split("\n").filter(l => l.includes("-electron")).slice(-4));
   process.exitCode = 1;
 });

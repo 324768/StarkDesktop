@@ -1,4 +1,4 @@
-import { shortcut } from "../desktopShortcuts";
+import { revealInFolderLabel, shortcut } from "../desktopShortcuts";
 import React, { useEffect, useState } from "react";
 import {
   Archive,
@@ -558,7 +558,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <div>
                   <div className="settings-row-label">{t("后续消息处理方式")}</div>
                   <div className="settings-row-desc">
-                    {t("在 S.T.A.R.K. / J.A.R.V.I.S. 运行时将后续消息加入队列，或引导当前运行。按 ⌘↵ 可对单条消息执行相反操作")}
+                    {shortcut(t("在 S.T.A.R.K. / J.A.R.V.I.S. 运行时将后续消息加入队列，或引导当前运行。按 ⌘↵ 可对单条消息执行相反操作"))}
                   </div>
                 </div>
                 <PillSegmentedControl
@@ -1029,7 +1029,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   className="btn-secondary"
                   onClick={() => window.stark.openInApp(activeCwd, "finder")}
                 >
-                  {t("在 Finder 中打开")}
+                  {t(revealInFolderLabel)}
                 </button>
               </div>
             </>

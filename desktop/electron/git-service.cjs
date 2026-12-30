@@ -8,7 +8,7 @@ function runGit(cwd, args, timeoutMs = 15000) {
     execFile(
       "git",
       args,
-      { cwd, maxBuffer: 20 * 1024 * 1024, timeout: timeoutMs },
+      { cwd, windowsHide: true, maxBuffer: 20 * 1024 * 1024, timeout: timeoutMs },
       (err, stdout, stderr) => {
         if (err) {
           const error = new Error((stderr || err.message || "git error").trim());
@@ -236,17 +236,29 @@ async function stageFiles(cwd, paths) {
 
 async function unstageFiles(cwd, paths) {
   const info = await getRepoInfo(cwd);
-  if (paths?.length) await runGitForPaths(info.root, ["reset", "HEAD"], paths);
-  else await runGit(info.root, ["reset", "HEAD"]);
+  // Without a first commit, Git defaults to the empty tree. Naming HEAD
+  // explicitly can instead be interpreted as an unknown revision or path.
+  const args = info.commit ? ["reset", "HEAD"] : ["reset"];
+  if (paths?.length) await runGitForPaths(info.root, args, paths);
+  else await runGit(info.root, args);
   return getStatusAndDiffs(info.root);
 }
 
 async function discardFile(cwd, filePath, untracked) {
   const info = await getRepoInfo(cwd);
   if (untracked) {
-    const target = path.join(info.root, filePath);
-    if (fs.existsSync(target)) {
-      fs.rmSync(target, { recursive: true, force: true });
+    // The drawer may predate an add, branch switch or file replacement.
+    // Discard only the exact untracked item, never a directory tree.
+    if (info.isGitRepo && filePath && !filePath.endsWith("/")) {
+      const { stdout } = await runGitForPaths(info.root,
+        ["ls-files", "--others", "--exclude-standard", "-z"], [filePath]);
+      if (stdout === filePath + "\0") {
+        try {
+          await fs.promises.unlink(path.join(info.root, filePath));
+        } catch (err) {
+          if (err.code !== "ENOENT") throw err;
+        }
+      }
     }
   } else {
     await runGitForPaths(info.root, ["checkout"], [filePath]).catch(async () => {
@@ -282,7 +294,9 @@ async function listBranches(cwd) {
 
 async function checkoutBranch(cwd, branch, create = false) {
   const info = await getRepoInfo(cwd);
-  const args = create ? ["checkout", "-b", branch] : ["checkout", branch];
+  // "checkout name" can overwrite an edited file named "name" if a
+  // selected branch has disappeared since the menu was populated.
+  const args = create ? ["switch", "-c", branch] : ["switch", "--", branch];
   await runGit(info.root, args);
   return listBranches(info.root);
 }

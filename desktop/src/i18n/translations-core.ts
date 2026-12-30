@@ -1133,6 +1133,8 @@ export const EN_DICT: TranslationDict = {
   "取消置顶项目": "Unpin project",
   "本地项目设置": "Local project settings",
   "在 Finder 中显示": "Show in Finder",
+  "在文件管理器中显示": "Show in folder",
+  "仅显示部分内容": "Showing partial content",
   "归档聊天": "Archive chats",
   "删除聊天": "Delete chats",
   "移除项目": "Remove project",

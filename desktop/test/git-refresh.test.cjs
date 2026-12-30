@@ -20,7 +20,9 @@ function fixture(t) {
     delete process.env.GIT_CONFIG_GLOBAL;
     for (const [key, value] of inherited) process.env[key] = value;
     delete require.cache[file];
-    fs.rmSync(parent, { recursive: true, force: true });
+    assert.equal(path.dirname(parent), path.resolve(os.tmpdir()));
+    assert.match(path.basename(parent), /^stark-git-refresh-[\w-]+$/);
+    fs.rmSync(parent, { recursive: true, force: true, maxRetries: 5 });
   });
   const git = (args, input = "") => cp.execFileSync("git", args, {
     cwd: root, input, encoding: "utf8", windowsHide: true,
@@ -279,4 +281,86 @@ test("a literal star stays a single-file argument even on Windows, including the
     ["add", "--", "a", "b"], ["reset", "HEAD", "--", "a", "b"],
     ["add", "-A"], ["reset", "HEAD"],
   ]);
+});
+
+test("new projects can unstage individual files and all files before the first commit", async t => {
+  const { root, child, init, service } = fixture(t);
+  init();
+  const name = "草稿 [1].txt";
+  const draft = path.join(root, name);
+  fs.writeFileSync(draft, "初稿\n");
+  fs.writeFileSync(path.join(root, "other.txt"), "other\n");
+  await service.stageFiles(child);
+  fs.writeFileSync(draft, "新稿\n");
+  const one = await service.unstageFiles(child, [name]);
+  assert.deepEqual(one.files.filter(f => f.staged).map(f => f.path), ["other.txt"]);
+  assert.ok(one.files.find(f => f.path === name)?.untracked);
+  const all = await service.unstageFiles(child);
+  assert.equal(all.files.length, 2);
+  assert.ok(all.files.every(f => f.untracked));
+  assert.equal(fs.readFileSync(draft, "utf8"), "新稿\n");
+});
+
+test("a stale branch selection never restores a same-named file over local edits", async t => {
+  const { root, child, git, init, seed, service } = fixture(t);
+  init();
+  const name = "发布";
+  const file = path.join(root, name);
+  fs.writeFileSync(file, "original\n");
+  git(["add", "-A"]);
+  seed();
+  fs.writeFileSync(file, "keep edits\n");
+  await assert.rejects(service.checkoutBranch(child, name));
+  assert.equal(fs.readFileSync(file, "utf8"), "keep edits\n");
+  assert.equal((await service.listBranches(child)).current, "perf/test");
+});
+
+test("untracked discard refreshes stale entries without deleting tracked files or replacement folders", async t => {
+  const { root, child, git, init, seed, service } = fixture(t);
+  init();
+  seed();
+  const name = "临时 [1].txt";
+  const file = path.join(root, name);
+  fs.writeFileSync(file, "draft\n");
+  const entry = (await service.getStatusAndDiffs(child)).files[0];
+  assert.ok(entry.untracked);
+  git(["add", "-A"]);
+  fs.writeFileSync(file, "keep unstaged edits\n");
+  const status = await service.discardFile(child, entry.path, entry.untracked);
+  assert.equal(fs.readFileSync(file, "utf8"), "keep unstaged edits\n");
+  assert.ok(status.files[0].staged && status.files[0].unstaged);
+  const folder = path.join(root, "replacement");
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, "new.txt"), "keep\n");
+  await service.discardFile(child, "replacement", true);
+  assert.equal(fs.readFileSync(path.join(folder, "new.txt"), "utf8"), "keep\n");
+  fs.writeFileSync(path.join(folder, "new[1].txt"), "discard\n");
+  await service.discardFile(child, "replacement/new[1].txt", true);
+  assert.equal(fs.existsSync(path.join(folder, "new[1].txt")), false);
+  assert.equal(fs.readFileSync(path.join(folder, "new.txt"), "utf8"), "keep\n");
+});
+
+test("Chinese linked worktrees retain local paths, staged and unstaged edits, and branch switches", async t => {
+  const { root, parent, git, init, seed, service } = fixture(t);
+  init();
+  const name = "目录 空格/说明 [1].md";
+  fs.mkdirSync(path.join(root, "目录 空格"));
+  fs.writeFileSync(path.join(root, name), "初稿\n");
+  git(["add", "-A"]);
+  seed();
+  const linked = path.join(parent, "中文 工作树 [2]");
+  git(["worktree", "add", "--quiet", "-b", "文档/联调", linked, "HEAD"]);
+  const cwd = path.join(linked, "目录 空格");
+  const trees = await service.listWorktrees(cwd);
+  assert.equal(path.resolve(trees[1].path), linked);
+  assert.equal(trees[1].branch, "文档/联调");
+  assert.equal((await service.checkoutBranch(cwd, "文档/测试", true)).current, "文档/测试");
+  fs.writeFileSync(path.join(linked, name), "第二稿\n");
+  await service.stageFiles(cwd, [name]);
+  fs.writeFileSync(path.join(linked, name), "第三稿\n");
+  assert.match((await service.getFileDiff(cwd, name, { staged: true })).patch, /\+第二稿/);
+  assert.match((await service.getFileDiff(cwd, name)).patch, /\+第三稿/);
+  assert.equal((await service.checkoutBranch(cwd, "文档/联调")).current, "文档/联调");
+  assert.equal(fs.readFileSync(path.join(linked, name), "utf8").trim(), "第三稿");
+  assert.equal(fs.readFileSync(path.join(root, name), "utf8").trim(), "初稿");
 });

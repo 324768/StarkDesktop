@@ -9,10 +9,16 @@ const system32 = path.join(process.env.SystemRoot || "C:\\Windows", "System32");
 function startPowerShell(cwd, env) {
   // The UI sends complete lines. Keep one shell per tab for location and variables.
   const shell = path.join(system32, "WindowsPowerShell", "v1.0", "powershell.exe");
-  return spawn(shell, [
-    "-NoLogo", "-NoProfile", "-NonInteractive", "-NoExit", "-Command",
+  // PowerShell 5.1 treats brackets in its startup path as wildcards and can
+  // silently start in $PSHOME. Pass the path as data and require a literal match.
+  const init = [
     "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
-  ], { cwd, env, windowsHide: true, stdio: "pipe" });
+    "try { Set-Location -LiteralPath $env:STARK_TERMINAL_CWD -ErrorAction Stop } catch { Write-Error $_; exit 1 }",
+    "$env:STARK_TERMINAL_CWD = $null",
+  ].join("; ");
+  return spawn(shell, [
+    "-NoLogo", "-NoProfile", "-NonInteractive", "-NoExit", "-Command", init,
+  ], { cwd, env: { ...env, STARK_TERMINAL_CWD: path.resolve(cwd || ".") }, windowsHide: true, stdio: "pipe" });
 }
 
 function stopPowerShell(proc) {

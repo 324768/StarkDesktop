@@ -7,6 +7,7 @@
  * - Live GitHub Releases checking & 1-click Stable/Beta updates with automatic rollback
  */
 const { execFile } = require("child_process");
+const { randomUUID } = require("node:crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -97,8 +98,8 @@ function saveCustomCss(css) {
 function saveLongPasteAsFile(text) {
   ensureDirs();
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  const fp = path.join(PT_PASTES_DIR, `pasted-${stamp}.txt`);
-  fs.writeFileSync(fp, String(text || ""), "utf8");
+  const fp = path.join(PT_PASTES_DIR, `pasted-${stamp}-${randomUUID()}.txt`);
+  fs.writeFileSync(fp, String(text || ""), { encoding: "utf8", flag: "wx" });
   return { ok: true, path: fp };
 }
 

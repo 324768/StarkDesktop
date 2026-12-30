@@ -1,8 +1,10 @@
 const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
 export function shortcut(keys: string) {
-  return mac ? keys : keys.replace("⇧⌘", "Ctrl+Shift+").replace("⌘", "Ctrl+").replace("⌥", "Alt+");
+  return mac ? keys : keys.replace("⇧⌘", "Ctrl+Shift+").replace("⌘↵", "Ctrl+Enter").replace("⌘", "Ctrl+").replace("⌥", "Alt+");
 }
+
+export const revealInFolderLabel = mac ? "在 Finder 中显示" : "在文件管理器中显示";
 
 export function desktopModifier(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey) return false;

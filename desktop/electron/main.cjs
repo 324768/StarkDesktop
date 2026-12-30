@@ -56,6 +56,7 @@ if (process.platform === "win32" && !app.isPackaged) {
 
 const { AcpBridge, detectSystemProxyEnv, resolveBackendBinary } = require("./acp-bridge.cjs");
 const gitService = require("./git-service.cjs");
+const { listWorkspaceFiles, readDirEntries, readTextFileSafe } = require("./file-service.cjs");
 const { TerminalService } = require("./terminal-service.cjs");
 const providerService = require("./provider-service.cjs");
 const quick = require("./quick-providers.cjs");
@@ -768,78 +769,6 @@ function resolveEffectiveTheme(theme) {
     return nativeTheme.shouldUseDarkColors ? "dark" : "light";
   }
   return theme === "dark" ? "dark" : "light";
-}
-
-function listWorkspaceFiles(cwd, query = "") {
-  const results = [];
-  const skip = new Set([".git", "node_modules", "target", "dist", ".next", ".turbo", ".cache"]);
-  const q = (query || "").toLowerCase();
-
-  function walk(dir, depth) {
-    if (depth > 4 || results.length >= 100) return;
-    let entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (results.length >= 100) break;
-      if (skip.has(entry.name)) continue;
-      const full = path.join(dir, entry.name);
-      const rel = path.relative(cwd, full);
-      if (entry.isDirectory()) {
-        walk(full, depth + 1);
-      } else if (!q || rel.toLowerCase().includes(q)) {
-        results.push(rel);
-      }
-    }
-  }
-  walk(cwd, 0);
-  return results;
-}
-
-function readDirEntries(dirPath) {
-  const skip = new Set([".git", "node_modules", "target", ".DS_Store"]);
-  try {
-    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-    return entries
-      .filter((e) => !skip.has(e.name))
-      .map((e) => ({
-        name: e.name,
-        path: path.join(dirPath, e.name),
-        isDir: e.isDirectory(),
-      }))
-      .sort((a, b) => {
-        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-        return a.name.localeCompare(b.name);
-      });
-  } catch {
-    return [];
-  }
-}
-
-function readTextFileSafe(filePath) {
-  try {
-    const stat = fs.statSync(filePath);
-    if (!stat.isFile()) return { error: "Not a file" };
-    if (stat.size > 512 * 1024) {
-      return {
-        path: filePath,
-        size: stat.size,
-        truncated: true,
-        content: fs.readFileSync(filePath, { encoding: "utf8" }).slice(0, 200000),
-      };
-    }
-    return {
-      path: filePath,
-      size: stat.size,
-      truncated: false,
-      content: fs.readFileSync(filePath, "utf8"),
-    };
-  } catch (e) {
-    return { error: e.message };
-  }
 }
 
 function computeDirSize(dirPath, maxDepth = 4) {

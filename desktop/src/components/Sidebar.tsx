@@ -1,4 +1,4 @@
-import { shortcut } from "../desktopShortcuts";
+import { revealInFolderLabel, shortcut } from "../desktopShortcuts";
 import React, { useEffect, useRef, useState } from "react";
 import ReactDOM from "react-dom";
 import {
@@ -1676,7 +1676,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <span className="menu-item-left">
                 <Folder size={15} strokeWidth={1.65} />
-                <span>{t("在 Finder 中显示")}</span>
+                <span>{t(revealInFolderLabel)}</span>
               </span>
               <span className="shortcut-hint">O</span>
             </button>

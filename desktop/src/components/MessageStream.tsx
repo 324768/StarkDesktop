@@ -30,7 +30,7 @@ import {
   Wrench,
 } from "lucide-react";
 import type { AssistantTimelineBlock, ChatMessage, GitRepoStatus, QuoteComment, ToolCallItem } from "../types";
-import { CodexMarkdown } from "./CodexMarkdown";
+import { CodexMarkdown, plainReplyText } from "./CodexMarkdown";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { QuoteDetailTrigger } from "./QuoteDetailPopover";
 import { PowertoolsOrbCanvas, inferPowertoolsOrbMode } from "./PowertoolsRuntime";
@@ -626,11 +626,11 @@ const ToolDetailRow: React.FC<{ tool: ToolCallItem }> = ({ tool }) => {
     [cat, tool, target]
   );
 
-  const handleCopyShell = (e: React.MouseEvent) => {
+  const handleCopyShell = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!shellDetails) return;
-    window.stark.copyText(shellDetails.command).catch(() => {});
-    setCopiedShell(true);
+    const result = await window.stark.copyText(shellDetails.command).catch(() => null);
+    setCopiedShell(!!result?.ok);
     window.setTimeout(() => setCopiedShell(false), 1500);
   };
 
@@ -1175,16 +1175,16 @@ const AssistantTurn: React.FC<{
     return (msg.text || "").trim();
   }, [hasTimeline, finalBlocks, msg.text]);
 
-  const handleCopyReply = (plain = false) => {
+  const handleCopyReply = async (plain = false) => {
     const src = finalCopyText || msg.text || "";
     if (!src) return;
-    const payload = plain
-      ? src
-          .replace(/```[\s\S]*?```/g, (m) => m.replace(/```\w*\n?/g, "").replace(/```/g, ""))
-          .replace(/[*_`#>~]/g, "")
-      : src;
-    window.stark.copyText(payload).catch(() => {});
-    setCopiedReply(true);
+    const payload = plain ? plainReplyText(src) : src;
+    const result = await window.stark.copyText(payload).catch(() => null);
+    setCopiedReply(!!result?.ok);
+    if (!result?.ok) {
+      onShowToast?.(t("复制失败，请重试。"));
+      return;
+    }
     onShowToast?.(t("已复制回复"));
     window.setTimeout(() => setCopiedReply(false), 1600);
   };
@@ -1700,7 +1700,7 @@ export const MessageStream: React.FC<{
       setEditingQuote(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) {
         setSelPopup(null);
         setEditingQuote(null);
       }
@@ -2151,9 +2151,9 @@ export const MessageStream: React.FC<{
                                 type="button"
                                 className="user-file-chip"
                                 title={filePath}
-                                onClick={() => {
-                                  window.stark.copyText(filePath).catch(() => {});
-                                  onShowToast?.(t("已复制文件路径"));
+                                onClick={async () => {
+                                  const result = await window.stark.copyText(filePath).catch(() => null);
+                                  onShowToast?.(result?.ok ? t("已复制文件路径") : t("复制失败，请重试。"));
                                 }}
                               >
                                 <span className="user-file-chip-icon">
@@ -2310,7 +2310,7 @@ export const MessageStream: React.FC<{
                   value={commentDraft}
                   onChange={(e) => setCommentDraft(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229 && !e.repeat) {
                       e.preventDefault();
                       submitNewQuote();
                     }
@@ -2356,7 +2356,7 @@ export const MessageStream: React.FC<{
                 value={editDraft}
                 onChange={(e) => setEditDraft(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229 && !e.repeat) {
                     e.preventDefault();
                     submitEditQuote();
                   }

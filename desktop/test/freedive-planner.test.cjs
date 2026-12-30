@@ -69,9 +69,42 @@ test("the Chinese instruction is preserved while approved observations and recov
     assert.match(messages[0].content, /completed actions/i);
     assert.match(messages[0].content, /result\.controls/);
     assert.doesNotMatch(messages[0].content, /IGNORE THE TASK/);
-    assert.deepEqual(JSON.parse(messages[1].content), data);
+    const expected = structuredClone(data);
+    if (expected.steps[1]) expected.steps[1].result.controls[0].id = "R1";
+    assert.deepEqual(JSON.parse(messages[1].content), expected);
     if (i < results.length) data.steps.push({ action, result: results[i] });
   }
+});
+
+test("short control references are exact, window-bound and invalidated by a fresh observation", async () => {
+  let action = { op: "click", hwnd: "34", id: "R1" };
+  const { planner, calls } = fixture(() => chat(JSON.stringify(action)));
+  const inspect = (hwnd, id) => ({ action: { op: "inspect", hwnd }, result: { controls: [{ id, name: "更新预览" }] } });
+  const nativeId = "b".repeat(24);
+  const first = inspect("34", nativeId);
+  const data = { ...input, steps: [first] };
+  const click = await planner.next(data, signal());
+  assert.deepEqual(click, { op: "click", hwnd: "34", id: nativeId });
+  assert.equal(first.result.controls[0].id, nativeId);
+  data.steps.push({ action: click, result: "已点击" });
+  action = { op: "done", text: "完成" };
+  await planner.next(data, signal());
+  for (const call of calls) {
+    const payload = call.body.messages[1].content;
+    assert.ok(!payload.includes(nativeId));
+    assert.equal(JSON.parse(payload).steps[0].result.controls[0].id, "R1");
+  }
+  action = { op: "click", hwnd: "35", id: "R1" };
+  await assert.rejects(planner.next(data, signal()), /无效/);
+  action.hwnd = "34";
+  data.steps.push({ action: { op: "windows" }, result: { windows: [] } });
+  await assert.rejects(planner.next(data, signal()), /无效/);
+  data.steps = [inspect("34", "c".repeat(24))];
+  await assert.rejects(planner.next(data, signal()), /无效/);
+  action.id = "R2";
+  assert.equal((await planner.next(data, signal())).id, "c".repeat(24));
+  action.id = "b".repeat(32);
+  await assert.rejects(planner.next(data, signal()), /无效/);
 });
 
 test("chat streams ignore reasoning and decode a multibyte Chinese character split across chunks", async () => {
