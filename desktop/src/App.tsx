@@ -228,13 +228,17 @@ export const App: React.FC = () => {
   const [messagesBySession, setMessagesBySession] = useState<Record<string, ChatMessage[]>>({});
   const [runningSessions, setRunningSessions] = useState<Record<string, boolean>>({});
   const [queuedBySession, setQueuedBySession] = useState<
-    Record<string, Array<{ id: string; text: string }>>
+    Record<string, Array<{ id: string; text: string; attachments?: string[] }>>
   >({});
-  const queuedBySessionRef = useRef<Record<string, Array<{ id: string; text: string }>>>({});
+  const queuedBySessionRef = useRef<
+    Record<string, Array<{ id: string; text: string; attachments?: string[] }>>
+  >({});
   queuedBySessionRef.current = queuedBySession;
-  const steerPendingRef = useRef<Record<string, string | null>>({});
+  const steerPendingRef = useRef<Record<string, { text: string; attachments?: string[] } | null>>({});
   const [sourcesBySession, setSourcesBySession] = useState<Record<string, string[]>>({});
   const [pendingAttachments, setPendingAttachments] = useState<string[]>([]);
+  const pendingAttachmentsRef = useRef<string[]>([]);
+  pendingAttachmentsRef.current = pendingAttachments;
   const [attachmentThumbs, setAttachmentThumbs] = useState<Record<string, string>>({});
   const [pendingQuotes, setPendingQuotes] = useState<QuoteComment[]>([]);
   const pendingQuotesRef = useRef<QuoteComment[]>([]);
@@ -1054,6 +1058,21 @@ export const App: React.FC = () => {
     });
 
     const unsubPerm = window.stark.onPermissionRequest((req) => {
+      if (desktopStateRef.current.approvalMode === "full") {
+        const opts = Array.isArray(req?.options) ? req.options : [];
+        const allowOpt =
+          opts.find((o) => String(o?.kind || "").includes("allow_always")) ||
+          opts.find((o) => String(o?.kind || "").includes("allow")) ||
+          opts[0];
+        window.stark
+          .respondPermission({
+            rpcId: req.rpcId,
+            optionId: allowOpt?.optionId || "allow_once",
+            cancelled: false,
+          })
+          .catch(() => {});
+        return;
+      }
       setPendingPermission(req);
       const reqSid = req?.sessionId || activeSessionRef.current || undefined;
       const isFriday = Boolean(reqSid && fridaySessionIdsRef.current.has(reqSid));
@@ -1781,11 +1800,11 @@ export const App: React.FC = () => {
         refreshSessionTelemetry(sid);
 
         // Drain steer or next queued follow-up message automatically
-        const steerText = steerPendingRef.current[sid];
-        if (steerText) {
+        const steerItem = steerPendingRef.current[sid];
+        if (steerItem) {
           steerPendingRef.current[sid] = null;
           setTimeout(() => {
-            handleSend(undefined, steerText);
+            handleSend({ attachments: steerItem.attachments || [] }, steerItem.text);
           }, 90);
         } else {
           const pendingList = queuedBySessionRef.current[sid] || [];
@@ -1793,7 +1812,7 @@ export const App: React.FC = () => {
             const [nextItem, ...rest] = pendingList;
             setQueuedBySession((prev) => ({ ...prev, [sid]: rest }));
             setTimeout(() => {
-              handleSend(undefined, nextItem.text);
+              handleSend({ attachments: nextItem.attachments || [] }, nextItem.text);
             }, 90);
           }
         }
@@ -1816,42 +1835,46 @@ export const App: React.FC = () => {
     return [quoteBlocks.join("\n\n"), clean].filter(Boolean).join("\n\n");
   };
 
-  const handleQueueFollowUp = (text: string) => {
+  const handleQueueFollowUp = (text: string, explicitAtts?: string[]) => {
     const combined = composeFollowUpText(text);
+    const atts = explicitAtts !== undefined ? explicitAtts : [...(pendingAttachmentsRef.current || [])];
     const sid = activeSessionId || activeSessionRef.current;
-    if (!combined || !sid) return;
+    if ((!combined && atts.length === 0) || !sid) return;
     setComposerText("");
     setPendingQuotes([]);
+    if (explicitAtts === undefined) setPendingAttachments([]);
     setQueuedBySession((prev) => ({
       ...prev,
-      [sid]: [...(prev[sid] || []), { id: uid(), text: combined }],
+      [sid]: [...(prev[sid] || []), { id: uid(), text: combined, attachments: atts.length ? atts : undefined }],
     }));
   };
 
-  const handleSteerFollowUp = async (text: string) => {
+  const handleSteerFollowUp = async (text: string, explicitAtts?: string[]) => {
     const combined = composeFollowUpText(text);
+    const atts = explicitAtts !== undefined ? explicitAtts : [...(pendingAttachmentsRef.current || [])];
     const sid = activeSessionId || activeSessionRef.current;
-    if (!combined || !sid) return;
+    if ((!combined && atts.length === 0) || !sid) return;
     setComposerText("");
     setPendingQuotes([]);
+    if (explicitAtts === undefined) setPendingAttachments([]);
     if (!runningSessions[sid]) {
       // Backend already finished while F.R.I.D.A.Y typewriter was still draining: stop typewriter and send immediately
       if (appModeRef.current === "friday" && fridayTypingRef.current) {
         setFridayStopNonce((n) => n + 1);
       }
       setTimeout(() => {
-        handleSend(undefined, combined);
+        handleSend({ attachments: atts }, combined);
       }, 40);
       return;
     }
-    steerPendingRef.current[sid] = combined;
+    steerPendingRef.current[sid] = { text: combined, attachments: atts };
     try {
       await window.stark.cancelSession(sid);
     } catch {
       const pending = steerPendingRef.current[sid];
       if (pending) {
         steerPendingRef.current[sid] = null;
-        handleSend(undefined, pending);
+        handleSend({ attachments: pending.attachments || [] }, pending.text);
       }
     }
   };
@@ -1896,7 +1919,7 @@ export const App: React.FC = () => {
           const [nextItem, ...rest] = pendingList;
           setQueuedBySession((prev) => ({ ...prev, [sid]: rest }));
           setTimeout(() => {
-            handleSend(undefined, nextItem.text);
+            handleSend({ attachments: nextItem.attachments || [] }, nextItem.text);
           }, 90);
         }
       }
@@ -3390,7 +3413,7 @@ export const App: React.FC = () => {
                       ...prev,
                       [activeSessionId]: (prev[activeSessionId] || []).filter((q) => q.id !== qid),
                     }));
-                    handleSteerFollowUp(found.text);
+                    handleSteerFollowUp(found.text, found.attachments || []);
                   }}
                   onEditQueuedMessage={(qid) => {
                     if (!activeSessionId) return;
@@ -3402,6 +3425,9 @@ export const App: React.FC = () => {
                       [activeSessionId]: (prev[activeSessionId] || []).filter((q) => q.id !== qid),
                     }));
                     setComposerText((prev) => (prev ? `${found.text}\n${prev}` : found.text));
+                    if (found.attachments && found.attachments.length > 0) {
+                      setPendingAttachments((prev) => Array.from(new Set([...prev, ...found.attachments!])));
+                    }
                   }}
                   onOpenQueuedInSideChat={
                     appMode === "friday"
@@ -3482,7 +3508,24 @@ export const App: React.FC = () => {
                   execMode={desktopState.execMode}
                   onSelectExecMode={(m: ExecMode) => updateState({ execMode: m })}
                   approvalMode={desktopState.approvalMode}
-                  onSelectApprovalMode={(m: ApprovalMode) => updateState({ approvalMode: m })}
+                  onSelectApprovalMode={(m: ApprovalMode) => {
+                    updateState({ approvalMode: m });
+                    if (m === "full" && pendingPermission) {
+                      const opts = Array.isArray(pendingPermission.options) ? pendingPermission.options : [];
+                      const allowOpt =
+                        opts.find((o) => String(o?.kind || "").includes("allow_always")) ||
+                        opts.find((o) => String(o?.kind || "").includes("allow")) ||
+                        opts[0];
+                      window.stark
+                        .respondPermission({
+                          rpcId: pendingPermission.rpcId,
+                          optionId: allowOpt?.optionId || "allow_once",
+                          cancelled: false,
+                        })
+                        .catch(() => {});
+                      setPendingPermission(null);
+                    }
+                  }}
                   activeCwd={activeCwd}
                   projects={projects}
                   projectBranches={projectBranches}

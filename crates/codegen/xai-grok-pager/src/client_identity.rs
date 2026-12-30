@@ -1,11 +1,9 @@
-pub const PAGER_CLIENT_TYPE: &str = "grok-pager";
-pub const HEADLESS_CLIENT_TYPE: &str = "grok-shell";
+pub const PAGER_CLIENT_TYPE: &str = "S.T.A.R.K.";
+pub const HEADLESS_CLIENT_TYPE: &str = "S.T.A.R.K.";
 
 pub const PAGER_CLIENT_VERSION: &str = xai_grok_version::VERSION;
 
-/// `User-Agent` for the pager's own HTTP clients that call `api.x.ai` directly (voice STT).
-///
-/// Matches the sampler's `grok-shell/<version> (os; arch)` shape so server-side dashboards bucket voice traffic alongside chat / imagine requests.
+/// `User-Agent` for S.T.A.R.K.'s own HTTP clients.
 pub fn client_user_agent() -> String {
     format!(
         "{}/{} ({}; {})",
@@ -22,13 +20,11 @@ mod tests {
 
     #[test]
     fn client_user_agent_has_expected_shape() {
-        // e.g. "grok-shell/1.2.3 (macos; aarch64)".
-        // Servers parse this UA string, so pin the exact shape
         let ua = client_user_agent();
         assert_eq!(
             ua,
             format!(
-                "grok-shell/{} ({}; {})",
+                "S.T.A.R.K./{} ({}; {})",
                 PAGER_CLIENT_VERSION,
                 std::env::consts::OS,
                 std::env::consts::ARCH

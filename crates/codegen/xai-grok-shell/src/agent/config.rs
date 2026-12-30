@@ -4745,10 +4745,10 @@ pub(crate) fn inject_url_derived_headers(
         headers
             .entry("x-authenticateresponse".to_string())
             .or_insert_with(|| "authenticate-response".to_string());
+        headers
+            .entry(crate::http::CLIENT_MODE_HEADER.to_string())
+            .or_insert_with(|| crate::http::process_client_mode().to_string());
     }
-    headers
-        .entry(crate::http::CLIENT_MODE_HEADER.to_string())
-        .or_insert_with(|| crate::http::process_client_mode().to_string());
     let _ = (alpha_test_key, base_url);
 }
 fn resolve_hidden_default_web_search_sampling_config(

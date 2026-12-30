@@ -79,11 +79,14 @@ static CLIENT_TYPE: OnceLock<ClientType> = OnceLock::new();
 pub use xai_grok_sampler::OriginClientInfo;
 
 pub fn origin_client_info_from_env() -> Option<OriginClientInfo> {
-    std::env::var("GROK_CLIENT_NAME")
+    std::env::var("STARK_CLIENT_NAME")
+        .or_else(|_| std::env::var("GROK_CLIENT_NAME"))
         .ok()
         .map(|product| OriginClientInfo {
             product,
-            version: std::env::var("GROK_CLIENT_VERSION").ok(),
+            version: std::env::var("STARK_CLIENT_VERSION")
+                .or_else(|_| std::env::var("GROK_CLIENT_VERSION"))
+                .ok(),
         })
 }
 
@@ -177,15 +180,20 @@ pub fn set_client_name(client_type: ClientType) {
 pub fn process_user_agent_string() -> String {
     let agent_version = agent_version();
     let origin = origin_client_info_from_env().unwrap_or_else(|| {
-        origin_client_info_from_client_type(
-            CLIENT_TYPE.get().copied().unwrap_or(ClientType::Generic),
-            Some(agent_version.clone()),
-        )
+        let ct = CLIENT_TYPE.get().copied().unwrap_or(ClientType::Generic);
+        if matches!(ct, ClientType::Generic | ClientType::GrokPager | ClientType::Desktop) {
+            OriginClientInfo {
+                product: "S.T.A.R.K.".to_string(),
+                version: Some(agent_version.clone()),
+            }
+        } else {
+            origin_client_info_from_client_type(ct, Some(agent_version.clone()))
+        }
     });
 
     UserAgent {
         origin,
-        agent_product: "grok-shell",
+        agent_product: "S.T.A.R.K.",
         agent_version,
         platform: PlatformInfo::current(),
     }
@@ -195,7 +203,7 @@ pub fn process_user_agent_string() -> String {
 pub fn session_user_agent_string(origin: &OriginClientInfo) -> String {
     UserAgent {
         origin: origin.clone(),
-        agent_product: "grok-shell",
+        agent_product: "S.T.A.R.K.",
         agent_version: agent_version(),
         platform: PlatformInfo::current(),
     }
@@ -244,7 +252,9 @@ pub fn client_type_from_origin(origin: Option<&OriginClientInfo>) -> ClientType 
 }
 
 pub fn process_client_identifier() -> String {
-    std::env::var("GROK_CLIENT_NAME").unwrap_or_else(|_| "grok-shell".to_string())
+    std::env::var("STARK_CLIENT_NAME")
+        .or_else(|_| std::env::var("GROK_CLIENT_NAME"))
+        .unwrap_or_else(|_| "S.T.A.R.K.".to_string())
 }
 
 pub const CLIENT_MODE_HEADER: &str = "x-grok-client-mode";
@@ -763,14 +773,14 @@ mod tests {
             product: "grok-desktop".to_string(),
             version: Some("1.2.3".to_string()),
         });
-        assert!(with_version.starts_with("grok-desktop/1.2.3 grok-shell/"));
+        assert!(with_version.starts_with("grok-desktop/1.2.3 S.T.A.R.K./"));
         assert!(with_version.contains(" ("));
 
         let without_version = session_user_agent_string(&OriginClientInfo {
             product: "grok-web".to_string(),
             version: None,
         });
-        assert!(without_version.starts_with("grok-web grok-shell/"));
+        assert!(without_version.starts_with("grok-web S.T.A.R.K./"));
         assert!(!without_version.starts_with("grok-web/"));
     }
 
@@ -778,10 +788,10 @@ mod tests {
     fn user_agent_render_collapses_duplicate_origin_and_agent_identity() {
         let ua = UserAgent {
             origin: OriginClientInfo {
-                product: "grok-shell".to_string(),
+                product: "S.T.A.R.K.".to_string(),
                 version: Some("0.1.171".to_string()),
             },
-            agent_product: "grok-shell",
+            agent_product: "S.T.A.R.K.",
             agent_version: "0.1.171".to_string(),
             platform: PlatformInfo {
                 os: "macos".to_string(),
@@ -789,7 +799,7 @@ mod tests {
             },
         };
 
-        assert_eq!(ua.render(), "grok-shell/0.1.171 (macos; aarch64)");
+        assert_eq!(ua.render(), "S.T.A.R.K./0.1.171 (macos; aarch64)");
     }
 
     #[tokio::test]

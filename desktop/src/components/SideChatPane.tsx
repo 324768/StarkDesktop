@@ -474,7 +474,33 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
                           </div>
                         </QuoteDetailTrigger>
                       )}
-                      <div className="msg-user-bubble">{msg.text}</div>
+                      {msg.attachments && msg.attachments.length > 0 && (
+                        <div className="user-file-attachments">
+                          {msg.attachments.map((filePath) => {
+                            const name = filePath.split(/[\\/]/).filter(Boolean).pop() || filePath;
+                            const dot = name.lastIndexOf(".");
+                            const ext = dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toUpperCase().slice(0, 6) : "";
+                            return (
+                              <button
+                                key={filePath}
+                                type="button"
+                                className="user-file-chip"
+                                title={filePath}
+                                onClick={() => {
+                                  window.stark.copyText(filePath).catch(() => {});
+                                }}
+                              >
+                                <span className="user-file-chip-icon">
+                                  <Paperclip size={13} />
+                                </span>
+                                <span className="user-file-chip-name">{name}</span>
+                                {ext && <span className="user-file-chip-ext">{ext}</span>}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {msg.text && <div className="msg-user-bubble">{msg.text}</div>}
                     </div>
                   </div>
                 );

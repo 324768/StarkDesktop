@@ -44,12 +44,29 @@ use xai_grok_auth::bearer_suffix;
 
 pub use xai_grok_sampling_types::ApiBackend;
 
-/// Process-level fallback for the `x-grok-client-identifier` header.
-const DEFAULT_CLIENT_IDENTIFIER: &str = "grok-shell";
+/// Process-level fallback for the client identifier header.
+const DEFAULT_CLIENT_IDENTIFIER: &str = "S.T.A.R.K.";
 
 /// Product identifier baked into User-Agent strings.
-const AGENT_PRODUCT: &str = "grok-shell";
+const AGENT_PRODUCT: &str = "S.T.A.R.K.";
 const ANTHROPIC_DEFAULT_MAX_TOKENS: u32 = 128_000;
+
+/// Only send `x-grok-*` / `x-xai-*` telemetry headers to official xAI endpoints;
+/// custom or local gateways (e.g. magpie, DeepSeek, Ollama, OpenAI-compatible proxies)
+/// receive clean `S.T.A.R.K.` client headers instead.
+pub(crate) fn is_xai_official_endpoint(base_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    host == "x.ai"
+        || host.ends_with(".x.ai")
+        || host == "xai.com"
+        || host.ends_with(".xai.com")
+}
 
 /// Per-request `x-grok-*` headers. Optional fields are skipped when empty/`None`.
 struct GrokRequestHeaders<'a> {
@@ -66,7 +83,10 @@ struct GrokRequestHeaders<'a> {
 }
 
 impl GrokRequestHeaders<'_> {
-    fn apply(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    fn apply(&self, builder: reqwest::RequestBuilder, send_x_grok: bool) -> reqwest::RequestBuilder {
+        if !send_x_grok {
+            return builder;
+        }
         let mut b = builder
             .header("x-grok-conv-id", self.conv_id)
             .header("x-grok-req-id", self.req_id)
@@ -309,6 +329,7 @@ pub struct SamplingClient {
     http: reqwest::Client,
     default_headers: HeaderMap,
     base_url: String,
+    is_xai_endpoint: bool,
     defaults: ClientDefaults,
     /// Optional 401-attribution hook.
     /// The shell wires this to emit a structured event at every UNAUTHORIZED arm so 401s can be bucketed by stale-snapshot vs. live-token-rejected.
@@ -557,61 +578,92 @@ impl SamplingClient {
             &mut headers,
         );
 
-        // Add x-grok-client-version header for version gating at the proxy.
-        if let Some(client_version) = config.client_version.as_ref()
-            && let Ok(header_value) = HeaderValue::from_str(client_version)
-        {
-            headers.insert(
-                HeaderName::from_static("x-grok-client-version"),
-                header_value,
-            );
-        }
+        let is_xai_endpoint = is_xai_official_endpoint(&config.base_url);
 
-        if let Some(deployment_id) = config.deployment_id.as_ref()
-            && let Ok(header_value) = HeaderValue::from_str(deployment_id)
-        {
-            headers.insert(
-                HeaderName::from_static("x-grok-deployment-id"),
-                header_value,
-            );
-        }
-
-        if let Some(user_id) = config.user_id.as_ref()
-            && let Ok(header_value) = HeaderValue::from_str(user_id)
-        {
-            headers.insert(HeaderName::from_static("x-grok-user-id"), header_value);
-        }
-
-        if let Some(conversation_group_id) = config.conversation_group_id.as_ref()
-            && let Ok(header_value) = HeaderValue::from_str(conversation_group_id.as_ref())
-        {
-            headers.insert(
-                HeaderName::from_static("x-grok-conv-group-id"),
-                header_value,
-            );
-        }
-
-        {
-            let client_id = config
-                .client_identifier
-                .clone()
-                .unwrap_or_else(|| DEFAULT_CLIENT_IDENTIFIER.to_string());
-            if let Ok(header_value) = HeaderValue::from_str(&client_id) {
+        if is_xai_endpoint {
+            // Add x-grok-client-version header for version gating at official xAI endpoints.
+            if let Some(client_version) = config.client_version.as_ref()
+                && let Ok(header_value) = HeaderValue::from_str(client_version)
+            {
                 headers.insert(
-                    HeaderName::from_static("x-grok-client-identifier"),
+                    HeaderName::from_static("x-grok-client-version"),
                     header_value,
                 );
             }
+
+            if let Some(deployment_id) = config.deployment_id.as_ref()
+                && let Ok(header_value) = HeaderValue::from_str(deployment_id)
+            {
+                headers.insert(
+                    HeaderName::from_static("x-grok-deployment-id"),
+                    header_value,
+                );
+            }
+
+            if let Some(user_id) = config.user_id.as_ref()
+                && let Ok(header_value) = HeaderValue::from_str(user_id)
+            {
+                headers.insert(HeaderName::from_static("x-grok-user-id"), header_value);
+            }
+
+            if let Some(conversation_group_id) = config.conversation_group_id.as_ref()
+                && let Ok(header_value) = HeaderValue::from_str(conversation_group_id.as_ref())
+            {
+                headers.insert(
+                    HeaderName::from_static("x-grok-conv-group-id"),
+                    header_value,
+                );
+            }
+
+            {
+                let client_id = config
+                    .client_identifier
+                    .clone()
+                    .unwrap_or_else(|| DEFAULT_CLIENT_IDENTIFIER.to_string());
+                if let Ok(header_value) = HeaderValue::from_str(&client_id) {
+                    headers.insert(
+                        HeaderName::from_static("x-grok-client-identifier"),
+                        header_value,
+                    );
+                }
+            }
+        } else {
+            // Strip any x-grok-* / x-xai-* headers before talking to custom/local gateways
+            let strip_keys: Vec<HeaderName> = headers
+                .keys()
+                .filter(|name| {
+                    let s = name.as_str();
+                    s.starts_with("x-grok-") || s.starts_with("x-xai-")
+                })
+                .cloned()
+                .collect();
+            for key in strip_keys {
+                headers.remove(&key);
+            }
+            headers
+                .entry(HeaderName::from_static("x-title"))
+                .or_insert_with(|| HeaderValue::from_static("S.T.A.R.K."));
         }
 
-        // Always set User-Agent: per-session origin if available, else fallback.
+        // Always set User-Agent: clean S.T.A.R.K. identity on custom gateways, or per-session origin.
         {
-            let ua_string = match config.origin_client.as_ref() {
-                Some(origin) => user_agent_string_for(origin),
-                None => user_agent_string_for(&OriginClientInfo {
-                    product: AGENT_PRODUCT.to_string(),
-                    version: Some(agent_version()),
-                }),
+            let ua_string = if is_xai_endpoint {
+                match config.origin_client.as_ref() {
+                    Some(origin) => user_agent_string_for(origin),
+                    None => user_agent_string_for(&OriginClientInfo {
+                        product: AGENT_PRODUCT.to_string(),
+                        version: Some(agent_version()),
+                    }),
+                }
+            } else {
+                let platform = PlatformInfo::current();
+                format!(
+                    "{}/{} ({}; {})",
+                    AGENT_PRODUCT,
+                    agent_version(),
+                    platform.os,
+                    platform.arch
+                )
             };
             if let Ok(v) = HeaderValue::from_str(&ua_string) {
                 headers.insert(USER_AGENT, v);
@@ -665,6 +717,7 @@ impl SamplingClient {
             http,
             default_headers: headers,
             base_url: config.base_url,
+            is_xai_endpoint,
             defaults,
             attribution_callback: config.attribution_callback,
             bearer_resolver: config.bearer_resolver,
@@ -957,7 +1010,7 @@ impl SamplingClient {
             sent_bearer,
         } = self.post(self.endpoint("chat/completions"));
         let built_request = self
-            .build_json_request(grok_headers.apply(builder), &payload)
+            .build_json_request(grok_headers.apply(builder, self.is_xai_endpoint), &payload)
             .await?;
         let response = self.send(built_request).await?;
 
@@ -1095,7 +1148,7 @@ impl SamplingClient {
             sent_bearer,
         } = self.post(self.endpoint("chat/completions"));
         let http_request = grok_headers
-            .apply(builder)
+            .apply(builder, self.is_xai_endpoint)
             .header(ACCEPT, HeaderValue::from_static("text/event-stream"));
         let built_request = self
             .build_json_request(http_request, &streaming_request)
@@ -1325,7 +1378,7 @@ impl SamplingClient {
             sent_bearer,
         } = self.post(self.endpoint("responses"));
         let built_request = self
-            .build_json_request(grok_headers.apply(builder), &request_body)
+            .build_json_request(grok_headers.apply(builder, self.is_xai_endpoint), &request_body)
             .await?;
         let response = self.send(built_request).await?;
 
@@ -1475,7 +1528,7 @@ impl SamplingClient {
             sent_bearer,
         } = self.post(self.endpoint("responses"));
         let mut http_request = grok_headers
-            .apply(builder)
+            .apply(builder, self.is_xai_endpoint)
             .header(ACCEPT, HeaderValue::from_static("text/event-stream"));
         if let Some(policy) = self.defaults.doom_loop_recovery {
             http_request = http_request
@@ -1682,7 +1735,7 @@ impl SamplingClient {
             sent_bearer,
         } = self.post(self.endpoint("messages"));
         let built_request = self
-            .build_json_request(grok_headers.apply(builder), &request.inner)
+            .build_json_request(grok_headers.apply(builder, self.is_xai_endpoint), &request.inner)
             .await?;
         let response = self.send(built_request).await?;
 
@@ -1808,7 +1861,7 @@ impl SamplingClient {
             sent_bearer,
         } = self.post(self.endpoint("messages"));
         let http_request = grok_headers
-            .apply(builder)
+            .apply(builder, self.is_xai_endpoint)
             .header(ACCEPT, HeaderValue::from_static("text/event-stream"));
         let built_request = self
             .build_json_request(http_request, &request.inner)
@@ -2996,8 +3049,16 @@ mod tests {
             version: None,
         };
         let ua = user_agent_string_for(&origin);
-        // No slash between product and the grok-shell agent product.
-        assert!(ua.starts_with("my-client grok-shell/"));
+        assert!(ua.starts_with("my-client S.T.A.R.K./"));
+    }
+
+    #[test]
+    fn xai_official_endpoint_classification() {
+        assert!(is_xai_official_endpoint("https://api.x.ai/v1"));
+        assert!(is_xai_official_endpoint("https://x.ai/v1"));
+        assert!(!is_xai_official_endpoint("http://127.0.0.1:3425/v1"));
+        assert!(!is_xai_official_endpoint("https://api.deepseek.com/v1"));
+        assert!(!is_xai_official_endpoint("https://xhyapi.com/v1"));
     }
 
     #[test]

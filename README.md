@@ -24,7 +24,7 @@ This repository contains the Rust agent runtime (`xai-grok-pager` / ACP backend)
 
 ## S.T.A.R.K. Desktop
 
-**S.T.A.R.K. Desktop** (`desktop/`) provides the native macOS desktop GUI for **S.T.A.R.K.** and **Omnitrix**, backed directly by the local Rust ACP agent runtime:
+**S.T.A.R.K. Desktop** (`desktop/`) provides the native macOS desktop GUI for **S.T.A.R.K.** (**Stark**), **J.A.R.V.I.S.**, **F.R.I.D.A.Y**, and **Freedive**, backed directly by the local Rust ACP agent runtime:
 
 ```sh
 cargo build -p xai-grok-pager-bin

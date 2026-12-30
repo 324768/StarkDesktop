@@ -974,7 +974,7 @@ const AssistantTurn: React.FC<{
 }) => {
   const { t, resolvedLang } = useI18n();
   const [traceOpen, setTraceOpen] = useState(Boolean(defaultExpandThought));
-  const [liveThoughtOpen, setLiveThoughtOpen] = useState(true);
+  const [liveThoughtOpen, setLiveThoughtOpen] = useState(Boolean(defaultExpandThought));
   const [rawThoughtOpen, setRawThoughtOpen] = useState(Boolean(defaultExpandThought));
   const [editedFilesExpanded, setEditedFilesExpanded] = useState(false);
   const [undoingFiles, setUndoingFiles] = useState(false);
@@ -1029,6 +1029,7 @@ const AssistantTurn: React.FC<{
 
   useEffect(() => {
     setTraceOpen(Boolean(defaultExpandThought));
+    setLiveThoughtOpen(Boolean(defaultExpandThought));
     setRawThoughtOpen(Boolean(defaultExpandThought));
   }, [defaultExpandThought]);
 
@@ -1239,9 +1240,9 @@ const AssistantTurn: React.FC<{
   return (
     <div className="msg-assistant">
       {msg.streaming ? (
-        /* LIVE STREAMING: Powertools 3D orb + live typewriter thinking stream + interleaved Codex timeline */
+        /* LIVE STREAMING: shimmering 3D orb + collapsible thinking toggle pinned on the first line above the interleaved timeline */
         <>
-          {(tailIsThought || Boolean(rawThoughtText) || showThinkingOrb) && (
+          {(tailIsThought || Boolean(rawThoughtText) || showThinkingOrb || msg.streaming) && (
             <div className="codex-thinking-live">
               <button
                 type="button"
@@ -2057,6 +2058,26 @@ export const MessageStream: React.FC<{
 
             if (msg.role === "user") {
               const thumbs = Object.values(msg.imageThumbs || {});
+              const thumbKeys = new Set(Object.keys(msg.imageThumbs || {}));
+              let displayUserText = msg.text || "";
+              let parsedAtts: string[] = Array.isArray(msg.attachments) ? [...msg.attachments] : [];
+              // When reloading saved sessions from backend replay, split out injected "附加文件参考：" prefix into clean file chips
+              if (parsedAtts.length === 0 && displayUserText) {
+                const refMatch = displayUserText.match(/^附加文件参考：\n((?:- [^\n]+\n?)+)(?:\n\n([\s\S]*))?$/);
+                if (refMatch) {
+                  parsedAtts = refMatch[1]
+                    .split("\n")
+                    .map((l) => l.replace(/^- /, "").trim())
+                    .filter(Boolean);
+                  displayUserText = (refMatch[2] || "").trim();
+                }
+              }
+              const fileAtts = parsedAtts.filter((p) => !thumbKeys.has(p));
+              const getFileName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() || p;
+              const getFileExt = (name: string) => {
+                const dot = name.lastIndexOf(".");
+                return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toUpperCase().slice(0, 6) : "";
+              };
               return (
                 <React.Fragment key={msg.id}>
                   {showDate && <div className="stream-date-stamp">{fmtStamp(msg.timestamp)}</div>}
@@ -2108,7 +2129,7 @@ export const MessageStream: React.FC<{
                                 )}
                               </div>
                             </QuoteDetailTrigger>
-                            {!msg.text && <span className="sent-quote-time">{timeLabel}</span>}
+                            {!displayUserText && <span className="sent-quote-time">{timeLabel}</span>}
                           </div>
                         );
                       })()}
@@ -2119,13 +2140,39 @@ export const MessageStream: React.FC<{
                           ))}
                         </div>
                       )}
-                      {msg.text && (
+                      {fileAtts.length > 0 && (
+                        <div className="user-file-attachments">
+                          {fileAtts.map((filePath) => {
+                            const name = getFileName(filePath);
+                            const ext = getFileExt(name);
+                            return (
+                              <button
+                                key={filePath}
+                                type="button"
+                                className="user-file-chip"
+                                title={filePath}
+                                onClick={() => {
+                                  window.stark.copyText(filePath).catch(() => {});
+                                  onShowToast?.(t("已复制文件路径"));
+                                }}
+                              >
+                                <span className="user-file-chip-icon">
+                                  <FileText size={14} strokeWidth={1.7} />
+                                </span>
+                                <span className="user-file-chip-name">{name}</span>
+                                {ext && <span className="user-file-chip-ext">{ext}</span>}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {displayUserText && (
                         <div
                           className={`msg-user-bubble ${
                             highlightedId === msg.id ? "msg-jump-highlight" : ""
                           }`}
                         >
-                          {msg.text}
+                          {displayUserText}
                         </div>
                       )}
                     </div>

@@ -1,14 +1,27 @@
 import React from "react";
 import { ShieldAlert } from "lucide-react";
 import type { PermissionRequest } from "../types";
+import { useI18n } from "../i18n";
 
 interface PermissionBarProps {
   request: PermissionRequest;
   onRespond: (rpcId: number, optionId?: string, cancelled?: boolean) => void;
 }
 
+function sanitizeOptionLabel(name: string, t: (k: string) => string): string {
+  const branded = String(name || "").replace(/\bGrok(?:\s+Build)?\b/gi, "S.T.A.R.K.");
+  if (/^yes,\s*proceed$/i.test(branded)) return t("允许执行");
+  if (/^allow once$/i.test(branded)) return t("本次允许");
+  if (/^deny$/i.test(branded)) return t("拒绝");
+  return branded;
+}
+
 export const PermissionBar: React.FC<PermissionBarProps> = ({ request, onRespond }) => {
-  const title = request.toolCall?.title || request.toolCall?.kind || "Tool execution";
+  const { t } = useI18n();
+  const title = (request.toolCall?.title || request.toolCall?.kind || t("工具调用")).replace(
+    /\bGrok(?:\s+Build)?\b/gi,
+    "S.T.A.R.K."
+  );
   const preview = request.toolCall?.rawInput
     ? typeof request.toolCall.rawInput === "string"
       ? request.toolCall.rawInput
@@ -26,7 +39,9 @@ export const PermissionBar: React.FC<PermissionBarProps> = ({ request, onRespond
     <div className="permission-banner">
       <div className="permission-header">
         <ShieldAlert size={15} />
-        <span>Approval required · {title}</span>
+        <span>
+          {t("需要批准")} · {title}
+        </span>
       </div>
 
       {preview && <div className="permission-preview">{preview}</div>}
@@ -40,7 +55,7 @@ export const PermissionBar: React.FC<PermissionBarProps> = ({ request, onRespond
               className={isAllow ? "btn-primary" : "btn-secondary"}
               onClick={() => onRespond(request.rpcId, opt.optionId, false)}
             >
-              {opt.name}
+              {sanitizeOptionLabel(opt.name, t)}
             </button>
           );
         })}
@@ -48,7 +63,7 @@ export const PermissionBar: React.FC<PermissionBarProps> = ({ request, onRespond
           className="btn-secondary"
           onClick={() => onRespond(request.rpcId, undefined, true)}
         >
-          Cancel
+          {t("取消")}
         </button>
       </div>
     </div>

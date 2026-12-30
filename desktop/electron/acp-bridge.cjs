@@ -99,6 +99,8 @@ class AcpBridge extends EventEmitter {
     this.binaryPath = resolveBackendBinary(this.repoRoot);
     const env = detectSystemProxyEnv();
     env.GROK_DISABLE_AUTOUPDATER = "1";
+    env.STARK_CLIENT_NAME = "S.T.A.R.K.";
+    env.STARK_CLIENT_VERSION = "2.0.0";
 
     this.proc = spawn(this.binaryPath, ["agent", "--no-leader", "stdio"], {
       cwd: this.repoRoot,
@@ -149,8 +151,8 @@ class AcpBridge extends EventEmitter {
         version: "2.0.0",
       },
       clientCapabilities: {
-        fs: { readTextFile: true, writeTextFile: true },
-        terminal: true,
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
       },
       _meta: {
         systemPromptOverride: buildStarkSystemPrompt(),
@@ -225,8 +227,8 @@ class AcpBridge extends EventEmitter {
       }
       return;
     }
-    // Forward other interactive requests (e.g. ask_user_question) to UI or return method not found
-    this.emit("agent-request", { rpcId: id, method, params });
+    // Never leave an unsupported incoming JSON-RPC request hanging (would deadlock the agent turn)
+    this._sendError(id, -32601, `Method not supported by desktop client: ${method}`);
   }
 
   respondPermission(rpcId, optionId, cancelled = false) {

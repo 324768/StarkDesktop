@@ -72,8 +72,23 @@ const terminalService = new TerminalService();
 const browserBridge = new BrowserBridge();
 const providerHeaderProxy = new ProviderHeaderProxy();
 
+function isLocalBuiltStarkBackend() {
+  const bin = resolveBackendBinary(REPO_ROOT);
+  return Boolean(
+    bin &&
+      (bin.includes(`${path.sep}target${path.sep}debug${path.sep}xai-grok-pager`) ||
+        bin.includes(`${path.sep}target${path.sep}release${path.sep}xai-grok-pager`))
+  );
+}
+
 function syncProviderHeaderProxyRoutes(store) {
   const activeStore = store || providerService.readProvidersStore();
+  if (isLocalBuiltStarkBackend()) {
+    // Scheme B: Rust backend natively emits S.T.A.R.K. headers and omits x-grok-* on custom gateways
+    providerService.setBaseUrlRewriter(null);
+    providerService.syncProvidersToGrokConfig(activeStore);
+    return;
+  }
   providerHeaderProxy.setRoutes(providerService.buildProviderRouteMap(activeStore));
   if (providerHeaderProxy.port) {
     providerService.setBaseUrlRewriter(
@@ -233,6 +248,44 @@ async function resolveSessionCwd(sessionId) {
   return REPO_ROOT;
 }
 
+function buildAcpSessionMeta(st, opts = {}) {
+  const mode = opts.approvalMode || st?.approvalMode || "ask";
+  const rules = opts.rules !== undefined ? opts.rules : st?.customInstructions;
+  const meta = {
+    systemPromptOverride: buildStarkSystemPrompt(rules),
+  };
+  if (opts.noReplay) meta.noReplay = true;
+  if (mode === "full") meta.yoloMode = true;
+  else if (mode === "auto") meta.autoMode = true;
+  return meta;
+}
+
+/**
+ * Re-apply S.T.A.R.K.'s systemPromptOverride (and preserve yoloMode/autoMode) after any model switch.
+ * xai-grok-shell's handle_set_session_model rewrites conversation[0] with the
+ * binary's built-in agent.system_prompt(), wiping out systemPromptOverride, and
+ * session/load refreshes yoloMode/autoMode from _meta.
+ */
+async function reapplyStarkSystemPrompt(sessionId, cwd, customRules) {
+  if (!sessionId) return;
+  const st = readDesktopState();
+  const targetCwd = cwd || (await resolveSessionCwd(sessionId));
+  const rules = customRules !== undefined ? customRules : st.customInstructions;
+  suppressedReplaySessions.add(sessionId);
+  try {
+    await bridge
+      .request("session/load", {
+        sessionId,
+        cwd: targetCwd,
+        mcpServers: [],
+        _meta: buildAcpSessionMeta(st, { noReplay: true, rules }),
+      })
+      .catch(() => {});
+  } finally {
+    suppressedReplaySessions.delete(sessionId);
+  }
+}
+
 async function ensureAcpSessionLoaded(sessionId) {
   if (!sessionId || loadedAcpSessions.has(sessionId)) return;
   const st = readDesktopState();
@@ -248,9 +301,7 @@ async function ensureAcpSessionLoaded(sessionId) {
       sessionId,
       cwd,
       mcpServers: [],
-      _meta: {
-        systemPromptOverride: buildStarkSystemPrompt(st.customInstructions),
-      },
+      _meta: buildAcpSessionMeta(st, { rules: cached.rules }),
     });
     loadedAcpSessions.add(sessionId);
   } finally {
@@ -274,6 +325,7 @@ async function ensureAcpSessionLoaded(sessionId) {
         value: desiredModel,
       })
       .catch(() => {});
+    await reapplyStarkSystemPrompt(sessionId, cwd, cached.rules);
   }
   if (cached.reasoningEffort) {
     await bridge
@@ -2782,11 +2834,11 @@ function registerIpc() {
   });
 
   ipcMain.handle("acp:new-session", async (_, opts = {}) => {
-    const meta = {
-      systemPromptOverride: buildStarkSystemPrompt(opts.rules),
-    };
-    if (opts.approvalMode === "full") meta.yoloMode = true;
-    else if (opts.approvalMode === "auto") meta.autoMode = true;
+    const st = readDesktopState();
+    const meta = buildAcpSessionMeta(st, {
+      approvalMode: opts.approvalMode,
+      rules: opts.rules,
+    });
     const sessionCwd = opts.cwd || REPO_ROOT;
     const res = await bridge.request("session/new", {
       cwd: sessionCwd,
@@ -2799,6 +2851,7 @@ function registerIpc() {
       sessionContextCache.set(scoped.sessionId, {
         cwd: sessionCwd,
         modelId: scoped?.models?.currentModelId,
+        rules: opts.rules,
       });
     }
     // Ensure backend session actually switches off Grok 4.7 to the active provider's default model
@@ -2814,6 +2867,7 @@ function registerIpc() {
           value: scoped.models.currentModelId,
         })
         .catch(() => {});
+      await reapplyStarkSystemPrompt(scoped.sessionId, sessionCwd, opts.rules);
     }
     return scoped;
   });
@@ -2825,9 +2879,7 @@ function registerIpc() {
       sessionId: opts.sessionId,
       cwd: sessionCwd,
       mcpServers: [],
-      _meta: {
-        systemPromptOverride: buildStarkSystemPrompt(st.customInstructions),
-      },
+      _meta: buildAcpSessionMeta(st),
     });
     const scoped = scopeSessionResponseToActiveProvider(res);
     if (opts.sessionId) {
@@ -2851,6 +2903,7 @@ function registerIpc() {
           value: scoped.models.currentModelId,
         })
         .catch(() => {});
+      await reapplyStarkSystemPrompt(opts.sessionId, sessionCwd, st.customInstructions);
     }
     if (scoped && typeof scoped === "object" && opts.sessionId) {
       scoped._desktopMessageTimestamps = readSessionMessageTimestamps(opts.sessionId, sessionCwd);
@@ -2904,21 +2957,25 @@ function registerIpc() {
       }
     }
     await ensureAcpSessionLoaded(sid);
-    try {
-      return await bridge.request("session/set_config_option", {
+    const applyConfig = async () => {
+      const res = await bridge.request("session/set_config_option", {
         sessionId: sid,
         configId: opts.configId,
         value: normalizedVal,
       });
+      if (sid && opts.configId === "model") {
+        const cached = sessionContextCache.get(sid) || {};
+        await reapplyStarkSystemPrompt(sid, cached.cwd, cached.rules);
+      }
+      return res;
+    };
+    try {
+      return await applyConfig();
     } catch (err) {
       if (sid && isUnknownSessionError(err)) {
         loadedAcpSessions.delete(sid);
         await ensureAcpSessionLoaded(sid);
-        return await bridge.request("session/set_config_option", {
-          sessionId: sid,
-          configId: opts.configId,
-          value: normalizedVal,
-        });
+        return await applyConfig();
       }
       throw err;
     }
@@ -4374,10 +4431,12 @@ app.whenReady().then(async () => {
     // ignore startup sync error
   }
 
-  // Start local S.T.A.R.K. header-rewriting proxy so custom gateways (e.g. magpie)
-  // see S.T.A.R.K. instead of Grok Build CLI headers, without needing Rust recompile
+  // Scheme B: locally built Rust xai-grok-pager natively emits S.T.A.R.K. headers;
+  // only boot Scheme A local header-rewriting proxy when falling back to an external binary.
   try {
-    await providerHeaderProxy.start();
+    if (!isLocalBuiltStarkBackend()) {
+      await providerHeaderProxy.start();
+    }
     syncProviderHeaderProxyRoutes();
   } catch (err) {
     console.error("[provider-header-proxy] failed to start:", err?.message || err);
@@ -4406,7 +4465,19 @@ app.whenReady().then(async () => {
     }
     broadcast("acp:notification", payload);
   });
-  bridge.on("permission-request", (payload) => broadcast("acp:permission-request", payload));
+  bridge.on("permission-request", (payload) => {
+    const st = readDesktopState();
+    if (st.approvalMode === "full" && payload && typeof payload.rpcId === "number") {
+      const opts = Array.isArray(payload.options) ? payload.options : [];
+      const allowOpt =
+        opts.find((o) => String(o?.kind || "").includes("allow_always")) ||
+        opts.find((o) => String(o?.kind || "").includes("allow")) ||
+        opts[0];
+      bridge.respondPermission(payload.rpcId, allowOpt?.optionId || "allow_once", false);
+      return;
+    }
+    broadcast("acp:permission-request", payload);
+  });
   bridge.on("agent-request", (payload) => broadcast("acp:agent-request", payload));
   bridge.on("ready", () => {
     loadedAcpSessions.clear();
