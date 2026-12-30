@@ -618,6 +618,10 @@ pub struct StartupHints {
     /// The verbatim parent copy already holds the parent's System, and overwriting it would bust the cache prefix.
     #[serde(default)]
     pub preserve_inherited_system: bool,
+    /// The ACP client supplied the system head. Track ownership without logging its contents
+    /// in startup diagnostics. A resident reattach can take ownership after the initial spawn.
+    #[serde(skip)]
+    pub client_owns_system_head: std::cell::Cell<bool>,
     /// Tool names the session delivers its reply through (e.g. a messaging MCP tool); listing any keeps the full MCP waits at the prefix and tool-definition gates instead of the short startup grace.
     #[serde(default)]
     pub delivery_tools: Vec<String>,

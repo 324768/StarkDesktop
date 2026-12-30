@@ -957,6 +957,26 @@ fn startup_hints_from_meta_prefers_session_request_over_init() {
     assert!(startup_hints_from_meta(None, session.as_object()).non_interactive);
 }
 #[test]
+fn startup_hints_only_mark_an_explicit_system_override_as_client_owned() {
+    let init = serde_json::json!({ "systemPromptOverride": "session identity" });
+    let rules = serde_json::json!({ "rules": "additional rules" });
+    let blank = serde_json::json!({ "systemPromptOverride": "   " });
+    let inherited = serde_json::json!({ "startupHints": { "preserveInheritedSystem": true } });
+    let forged = serde_json::json!({ "startupHints": { "clientOwnsSystemHead": true } });
+    let owned = |session: &serde_json::Value, init: &serde_json::Value| {
+        startup_hints_from_meta(session.as_object(), init.as_object())
+            .client_owns_system_head
+            .get()
+    };
+    let none = serde_json::Value::Null;
+    assert!(owned(&init, &none));
+    assert!(owned(&none, &init));
+    assert!(!owned(&rules, &none));
+    assert!(!owned(&blank, &init));
+    assert!(!owned(&inherited, &init));
+    assert!(!owned(&forged, &none));
+}
+#[test]
 fn startup_hints_from_meta_session_object_wins_whole_not_merged() {
     let session = serde_json::json!({ "startupHints": { "isSubagent": true } });
     let init = serde_json::json!({ "startupHints": { "nonInteractive": true } });

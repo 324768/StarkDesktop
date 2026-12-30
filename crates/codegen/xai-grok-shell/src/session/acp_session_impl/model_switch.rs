@@ -118,7 +118,12 @@ impl SessionActor {
         self.invalidate_model_auth_memo();
         self.signals_handle()
             .record_model_usage(&sampling_config.model);
-        if apply_prompt_override && !skip_prompt_rewrite {
+        if self.startup_hints.client_owns_system_head.get() {
+            tracing::debug!(
+                session_id = %self.session_info.id.0,
+                "keeping ACP system prompt override across model switch"
+            );
+        } else if apply_prompt_override && !skip_prompt_rewrite {
             if self.state.lock().await.running_task.is_some() {
                 tracing::warn!(
                     session_id = %self.session_info.id.0,
@@ -419,9 +424,12 @@ impl SessionActor {
         let new_user_prefix = self
             .build_prefix_after_mcp_wait(self.requires_full_mcp_wait())
             .await;
+        let keep_client_head = self.startup_hints.client_owns_system_head.get();
         {
             let mut conversation = self.chat_state_handle.get_conversation().await;
-            let _ = replace_or_insert_system_head(&mut conversation, &new_system_prompt);
+            if !keep_client_head {
+                let _ = replace_or_insert_system_head(&mut conversation, &new_system_prompt);
+            }
             let drop_startup_skill_reminder = false;
             Self::rewrite_zero_turn_prefix(
                 &mut conversation,
@@ -441,7 +449,9 @@ impl SessionActor {
             self.chat_state_handle.replace_conversation(conversation);
         }
         save_prompt_context(&self.session_info, &new_prompt_context);
-        save_system_prompt(&self.session_info, &new_system_prompt);
+        if !keep_client_head {
+            save_system_prompt(&self.session_info, &new_system_prompt);
+        }
         let snapshot = self.chat_state_handle.get_conversation().await;
         persist_chat_history_jsonl_sync(&self.session_info, &snapshot);
         self.mcp_reminder_dirty
@@ -477,6 +487,8 @@ impl SessionActor {
             );
             return;
         };
+        // Even an identical replacement establishes ownership for future model switches.
+        self.startup_hints.client_owns_system_head.set(true);
         save_system_prompt(&self.session_info, &system_prompt);
         if changed {
             tracing::info!(

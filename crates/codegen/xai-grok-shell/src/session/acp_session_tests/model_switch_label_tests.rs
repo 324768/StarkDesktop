@@ -6,6 +6,24 @@ use crate::session::compaction_config::AsyncCompactionCache;
 
 const SWITCH_TARGET_LABEL: &str = "Aurora";
 
+fn model_switch(use_concise: bool) -> crate::session::SessionModelSwitch {
+    crate::session::SessionModelSwitch {
+        sampling_config: xai_grok_sampler::SamplerConfig {
+            model: "switch-target".to_owned(),
+            context_window: 256_000,
+            ..xai_grok_sampler::SamplerConfig::default()
+        },
+        use_concise,
+        is_family_switch: false,
+        apply_prompt_override: true,
+        skip_prompt_rewrite: false,
+        auto_compact_threshold_percent: 85,
+        system_prompt_label: SWITCH_TARGET_LABEL.to_owned(),
+        context_window_selection: SwitchContextWindow::Set(None),
+        supported_context_windows: Vec::new(),
+    }
+}
+
 fn head_text(conv: &[ConversationItem]) -> String {
     let Some(ConversationItem::System(sys)) = conv.first() else {
         panic!(
@@ -27,21 +45,7 @@ async fn model_switch_relabels_live_agent_and_system_head() {
             ]);
 
             actor
-                .handle_set_session_model(crate::session::SessionModelSwitch {
-                    sampling_config: xai_grok_sampler::SamplerConfig {
-                        model: "switch-target".to_owned(),
-                        context_window: 256_000,
-                        ..xai_grok_sampler::SamplerConfig::default()
-                    },
-                    use_concise: false,
-                    is_family_switch: false,
-                    apply_prompt_override: true,
-                    skip_prompt_rewrite: false,
-                    auto_compact_threshold_percent: 85,
-                    system_prompt_label: SWITCH_TARGET_LABEL.to_owned(),
-                    context_window_selection: SwitchContextWindow::Set(None),
-                    supported_context_windows: Vec::new(),
-                })
+                .handle_set_session_model(model_switch(false))
                 .await
                 .expect("model switch succeeds");
 
@@ -58,6 +62,50 @@ async fn model_switch_relabels_live_agent_and_system_head() {
             );
             assert_eq!(agent.system_prompt(), head);
             assert_eq!(2, conv.len(), "the switch swaps only the head");
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn resident_override_survives_model_switch_and_keeps_prior_turns() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _gateway_rx) = build_actor().await;
+            actor.chat_state_handle.replace_conversation(vec![
+                ConversationItem::system("client rules"),
+                ConversationItem::user("question"),
+                ConversationItem::assistant("answer"),
+            ]);
+            // A warm attach can send exactly the text already pre-applied by a cold load.
+            actor.handle_replace_system_prompt("client rules".to_owned()).await;
+            for concise in [false, true] {
+                actor.handle_set_session_model(model_switch(concise)).await.unwrap();
+                let conv = actor.chat_state_handle.get_conversation().await;
+                assert_eq!(head_text(&conv), "client rules");
+                assert_eq!(conv.len(), 3);
+                assert!(matches!(conv.get(1), Some(ConversationItem::User(_))));
+                assert!(matches!(conv.get(2), Some(ConversationItem::Assistant(_))));
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn zero_turn_rebuild_keeps_explicit_client_head() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _gateway_rx) = build_actor().await;
+            actor.startup_hints.client_owns_system_head.set(true);
+            actor.initialize("client identity".to_owned()).await;
+            actor
+                .handle_rebuild_agent_for_definition(
+                    xai_grok_agent::AgentDefinition::default_grok_build(),
+                    SWITCH_TARGET_LABEL.to_owned(),
+                )
+                .await
+                .expect("zero-turn rebuild succeeds");
+            let conv = actor.chat_state_handle.get_conversation().await;
+            assert_eq!(head_text(&conv), "client identity");
         })
         .await;
 }

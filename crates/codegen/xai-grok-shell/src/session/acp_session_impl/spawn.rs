@@ -1411,7 +1411,10 @@ pub(crate) async fn spawn_session_actor(
         startup_hints.preserve_inherited_system,
         &system_prompt,
     );
-    if !is_subagent_spawn && reconcile_resumed_memory_section(&mut conversation, &system_prompt) {
+    if !is_subagent_spawn
+        && !startup_hints.client_owns_system_head.get()
+        && reconcile_resumed_memory_section(&mut conversation, &system_prompt)
+    {
         tracing::info!(
             target: xai_grok_telemetry::memory_log::TARGET,
             memory_enabled = memory_storage_for_session.is_some(),

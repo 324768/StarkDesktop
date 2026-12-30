@@ -955,6 +955,10 @@ fn startup_hints_from_meta(
     let hints = explicit_startup_hints(session_meta)
         .or_else(|| explicit_startup_hints(init_meta))
         .unwrap_or_default();
+    hints.client_owns_system_head.set(
+        !hints.preserve_inherited_system
+            && system_prompt_override_from_meta(session_meta, init_meta).is_some(),
+    );
     *hints.startup_traceparent.borrow_mut() = session_meta
         .and_then(|m| m.get("traceparent"))
         .and_then(|v| v.as_str())
