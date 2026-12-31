@@ -40,6 +40,7 @@ import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { WelcomeView } from "./components/WelcomeView";
 import { MessageStream } from "./components/MessageStream";
+import { applyRemoteRewind, beforeMessage, rewindRequest } from "./utils/messageRevision";
 import { FridayCursorStage } from "./components/FridayCursorStage";
 import { PermissionBar } from "./components/PermissionBar";
 import { Composer } from "./components/Composer";
@@ -49,7 +50,9 @@ import { SettingsPage } from "./components/SettingsPage";
 import { SketchModal } from "./components/SketchModal";
 import { ProfilePage } from "./components/ProfilePage";
 import { StarkBotView } from "./components/StarkBotView";
-import { getChineseEffortLabel } from "./components/PowerSlider";
+import { effortAfterSwitch, effortCatalog } from "./components/effort/levels";
+import { SliderPreferences } from "./components/effort/SliderPreferences";
+import { applySelection, pendingSelection, rememberSelection, selectionFor } from "./components/effort/session";
 import { I18nProvider, resolveLanguageCode, translateRaw } from "./i18n";
 import {
   AgentsView,
@@ -251,9 +254,14 @@ export const App: React.FC = () => {
   const [pendingPermission, setPendingPermission] = useState<PermissionRequest | null>(null);
 
   const [composerText, setComposerText] = useState("");
+  const composerTextRef = useRef(composerText);
+  composerTextRef.current = composerText;
+  const revising = useRef(new Set<string>());
   const [models, setModels] = useState<ModelOption[]>([]);
   const [selectedModel, setSelectedModel] = useState("");
-  const [reasoningEffort, setReasoningEffort] = useState("high");
+  const [reasoningEffort, setReasoningEffort] = useState("");
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
   const [subagentBoost, setSubagentBoost] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem("stark.subagentBoost") === "1";
@@ -504,10 +512,28 @@ export const App: React.FC = () => {
     if (!models.length) return;
     if (!models.some((m) => m.modelId === selectedModel)) {
       setSelectedModel(models[0].modelId);
-      setReasoningEffort(models[0].defaultReasoningEffort || "high");
+      setReasoningEffort(effortCatalog(models[0], "", false).defaultLevel?.id ?? "");
       if (models[0].contextWindow) setContextTotalTokens(models[0].contextWindow);
     }
   }, [models, selectedModel]);
+
+  const restoreSelection = useCallback((sid: string) => {
+    if (sid !== activeSessionRef.current || pendingSelection(sid)) return;
+    const saved = selectionFor(sid);
+    if (!saved) return;
+    const model = modelsRef.current.find((m) => m.modelId === saved.modelId);
+    if (!model) return;
+    setSelectedModel(model.modelId);
+    setReasoningEffort(effortCatalog(model, saved.effort, true).selected?.id ?? "");
+    if (model.contextWindow) setContextTotalTokens(model.contextWindow);
+  }, []);
+
+  useEffect(() => {
+    if (!activeSessionId) return;
+    const task = pendingSelection(activeSessionId);
+    if (task) task.then(() => restoreSelection(activeSessionId), () => restoreSelection(activeSessionId));
+    else restoreSelection(activeSessionId);
+  }, [activeSessionId, restoreSelection]);
 
   const updateState = useCallback(async (patch: Partial<DesktopState>) => {
     setDesktopState((prev) => ({ ...prev, ...patch }));
@@ -693,7 +719,7 @@ export const App: React.FC = () => {
       if (cachedModels && cachedModels.length > 0) {
         setModels(cachedModels);
         setSelectedModel(cachedModels[0].modelId);
-        setReasoningEffort(cachedModels[0].defaultReasoningEffort || "high");
+        setReasoningEffort(effortCatalog(cachedModels[0], "", false).defaultLevel?.id ?? "");
         if (cachedModels[0].contextWindow) {
           setContextTotalTokens(cachedModels[0].contextWindow);
         }
@@ -796,17 +822,8 @@ export const App: React.FC = () => {
 
       const kind = update.sessionUpdate;
       if (kind === "config_option_update" && Array.isArray(update.configOptions)) {
-        const modelOpt = update.configOptions.find((c: any) => c.id === "model");
-        if (modelOpt?.currentValue) {
-          setModels((curModels) => {
-            if (curModels.length === 0 || curModels.some((m) => m.modelId === modelOpt.currentValue)) {
-              setSelectedModel(modelOpt.currentValue);
-            }
-            return curModels;
-          });
-        }
-        const effOpt = update.configOptions.find((c: any) => c.id === "reasoning_effort");
-        if (effOpt?.currentValue) setReasoningEffort(effOpt.currentValue);
+        rememberSelection(sessionId, update.configOptions);
+        restoreSelection(sessionId);
         return;
       }
 
@@ -854,6 +871,9 @@ export const App: React.FC = () => {
         });
         return;
       }
+
+      // Session metadata can arrive before the user bubble. Only content starts a reply.
+      if (!["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"].includes(kind)) return;
 
       setMessagesBySession((prev) => {
         const list = [...(prev[sessionId] || [])];
@@ -1230,6 +1250,10 @@ export const App: React.FC = () => {
     const unsubRemoteChat = window.stark.onRemoteChatEvent?.(async (ev) => {
       if (!ev || !ev.sessionId) return;
       const sid = ev.sessionId;
+      if (ev.type === "session_rewound") {
+        setMessagesBySession((prev) => applyRemoteRewind(prev, ev));
+        return;
+      }
       const cwd = normPath(ev.cwd || desktopStateRef.current.projects?.[0] || "");
 
       if (ev.type === "session_created") {
@@ -1407,65 +1431,51 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("keydown", onKey);
   }, [activeProject]);
 
-  const ingestSessionMetadata = (res: any) => {
-    const avail = res?.models?.availableModels;
-    let allowedSet: Set<string> | null = null;
-    if (Array.isArray(avail) && avail.length > 0) {
-      const incoming: ModelOption[] = avail.map((m: any) => ({
-        modelId: m.modelId,
-        name: m.name || m.modelId,
-        description: m.description,
-        contextWindow: m._meta?.totalContextTokens,
-        reasoningEfforts: m._meta?.reasoningEfforts,
-        defaultReasoningEffort: m._meta?.reasoningEffort,
-        providerId: m.providerId,
-        providerName: m.providerName,
-      }));
+  const ingestSessionMetadata = (sid: string, res: any, creating = false) => {
+    const incoming: ModelOption[] = (res?.models?.availableModels || []).map((m: any) => ({
+      modelId: m.modelId,
+      name: m.name || m.modelId,
+      description: m.description,
+      contextWindow: m._meta?.totalContextTokens,
+      supportsReasoningEffort: !!m._meta?.supportsReasoningEffort,
+      reasoningEfforts: m._meta?.reasoningEfforts,
+      defaultReasoningEffort: m._meta?.reasoningEffort,
+      providerId: m.providerId,
+      providerName: m.providerName,
+    }));
+    const current = res?.models?.currentModelId;
+    const actual = res?.configOptions?.find((o: any) => o.id === "model")?.currentValue;
+    // When the main process switches a loaded thread to a different provider,
+    // the original config options still refer to the previous model.
+    const options = current && actual && actual !== current ? [] : res?.configOptions;
+    const saved = rememberSelection(sid, options, { modelId: current });
+    if (!creating && activeSessionRef.current !== sid) return incoming;
+    if (incoming.length) {
       setModels((prev) => {
-        // When scoped to a custom provider (e.g. DeepSeek), NEVER re-inject built-in Grok models from old sessions
-        const prevIsCustomScoped =
-          prev.length > 0 && prev.every((m) => m.providerId && m.providerId !== "builtin-xai");
-        if (prevIsCustomScoped) {
-          const incomingById = new Map(incoming.map((m) => [m.modelId, m]));
-          const updated = prev.map((existing) => {
-            const match = incomingById.get(existing.modelId);
-            if (!match) return existing;
-            return {
-              ...existing,
-              contextWindow: existing.contextWindow || match.contextWindow,
-              reasoningEfforts:
-                existing.reasoningEfforts && existing.reasoningEfforts.length > 0
-                  ? existing.reasoningEfforts
-                  : match.reasoningEfforts,
-              defaultReasoningEffort: existing.defaultReasoningEffort || match.defaultReasoningEffort,
-            };
-          });
-          allowedSet = new Set(updated.map((m) => m.modelId));
-          return updated;
-        }
-        allowedSet = new Set(incoming.map((m) => m.modelId));
-        return incoming;
+        if (!prev.length || !prev.every((m) => m.providerId && m.providerId !== "builtin-xai")) return incoming;
+        const byId = new Map(incoming.map((m) => [m.modelId, m]));
+        return prev.map((m) => {
+          const match = byId.get(m.modelId);
+          if (!match) return m;
+          return {
+            ...m,
+            contextWindow: m.contextWindow || match.contextWindow,
+            supportsReasoningEffort: match.supportsReasoningEffort,
+            reasoningEfforts: match.reasoningEfforts,
+            defaultReasoningEffort: match.defaultReasoningEffort,
+          };
+        });
       });
-      const curM = avail.find((m: any) => m.modelId === res?.models?.currentModelId) || avail[0];
-      if (curM?._meta?.totalContextTokens) {
-        setContextTotalTokens(curM._meta.totalContextTokens);
+    }
+    if (!creating && !pendingSelection(sid)) {
+      const model = incoming.find((m) => m.modelId === saved.modelId) || modelsRef.current.find((m) => m.modelId === saved.modelId);
+      if (model) {
+        setSelectedModel(model.modelId);
+        setReasoningEffort(effortCatalog(model, saved.effort, true).selected?.id ?? "");
+        if (model.contextWindow) setContextTotalTokens(model.contextWindow);
       }
     }
-    if (res?.models?.currentModelId) {
-      setModels((curModels) => {
-        if (
-          curModels.length === 0 ||
-          curModels.some((m) => m.modelId === res.models.currentModelId)
-        ) {
-          setSelectedModel(res.models.currentModelId);
-        } else if (curModels[0]?.modelId) {
-          setSelectedModel(curModels[0].modelId);
-        }
-        return curModels;
-      });
-    }
-    const effOpt = res?.configOptions?.find((c: any) => c.id === "reasoning_effort");
-    if (effOpt?.currentValue) setReasoningEffort(effOpt.currentValue);
+    return incoming;
   };
 
   const pushHistory = (sid: string | null) => {
@@ -1524,7 +1534,7 @@ export const App: React.FC = () => {
       setMessagesBySession((prev) => ({ ...prev, [t.sessionId]: [] }));
       try {
         const loaded = await window.stark.loadSession({ sessionId: t.sessionId, cwd: t.cwd });
-        ingestSessionMetadata(loaded);
+        ingestSessionMetadata(t.sessionId, loaded);
         const tsMeta = loaded?._desktopMessageTimestamps as
           | {
               user?: Array<number | null>;
@@ -1596,12 +1606,14 @@ export const App: React.FC = () => {
   };
 
   const handleSend = async (
-    opts?: { attachments?: string[]; planMode?: boolean; goalMode?: boolean },
+    opts?: { attachments?: string[]; planMode?: boolean; goalMode?: boolean; revision?: ChatMessage },
     directText?: string
   ) => {
+    const revision = opts?.revision;
+    if (activeSessionId && revising.current.has(activeSessionId) && !revision) return;
     const rawText = (directText ?? composerText).trim();
-    const atts = opts?.attachments || pendingAttachments;
-    const quotesToSend = directText ? [] : pendingQuotes;
+    const atts = revision ? revision.attachments || [] : opts?.attachments || pendingAttachments;
+    const quotesToSend = revision ? revision.quotes || [] : directText ? [] : pendingQuotes;
     if (!rawText && atts.length === 0 && quotesToSend.length === 0) return;
 
     const prefixes: string[] = [];
@@ -1636,7 +1648,7 @@ export const App: React.FC = () => {
       prefixes.push(`附加文件参考：\n${atts.map((p) => `- ${p}`).join("\n")}`);
     }
     let finalPrompt = [...prefixes, rawText].filter(Boolean).join("\n\n");
-    if (pendingBoostSentenceRef.current && rawText) {
+    if (!revision && pendingBoostSentenceRef.current && rawText) {
       const sidKey = activeSessionId || "__new__";
       const isOffNote = pendingBoostSentenceRef.current === BOOST_SUFFIX_OFF;
       if (!isOffNote || boostSentInSessionRef.current[sidKey]) {
@@ -1647,7 +1659,7 @@ export const App: React.FC = () => {
       pendingBoostSentenceRef.current = null;
     }
 
-    const msgThumbs: Record<string, string> = {};
+    const msgThumbs: Record<string, string> = { ...revision?.imageThumbs };
     for (const p of atts) {
       if (attachmentThumbs[p]) msgThumbs[p] = attachmentThumbs[p];
     }
@@ -1656,7 +1668,7 @@ export const App: React.FC = () => {
       setComposerText("");
       setPendingQuotes([]);
     }
-    setPendingAttachments([]);
+    if (!revision) setPendingAttachments([]);
 
     let sessionId = activeSessionId;
     let sessionCwd =
@@ -1696,7 +1708,7 @@ export const App: React.FC = () => {
           rules: memoryChunks.length > 0 ? memoryChunks.join("\n\n") : undefined,
         });
         sessionId = created.sessionId;
-        ingestSessionMetadata(created);
+        const available = ingestSessionMetadata(sessionId!, created, true);
 
         const title = (rawText || baseName(atts[0] || "新聊天")).slice(0, 44);
         const nextTitles = { ...desktopState.threadTitles, [sessionId!]: title };
@@ -1737,27 +1749,29 @@ export const App: React.FC = () => {
         currentThreadKeyRef.current = sessionId!;
         pushHistory(sessionId);
 
-        if (selectedModel) {
-          window.stark
-            .setConfigOption({
-              sessionId: sessionId!,
-              configId: "model",
-              value: { value: selectedModel },
-            })
-            .catch(() => {});
-        }
-        if (reasoningEffort) {
-          window.stark
-            .setConfigOption({
-              sessionId: sessionId!,
-              configId: "reasoning_effort",
-              value: { value: reasoningEffort },
-            })
-            .catch(() => {});
-        }
+        // Resolve the draft against the live ACP menu before the very first turn.
+        const modelId = selectedModel || created.models?.currentModelId || "";
+        const model = available.find((m) => m.modelId === modelId) || models.find((m) => m.modelId === modelId);
+        const desired = selectedModel ? reasoningEffort : selectionFor(sessionId!)?.effort;
+        const effort = effortCatalog(model, desired || "", true).selected?.id ?? "";
+        setSelectedModel(modelId);
+        setReasoningEffort(effort);
+        applySelection(sessionId!, selectedModel, effort);
       }
 
       const sid = sessionId!;
+      try {
+        await pendingSelection(sid);
+      } catch {
+        restoreSelection(sid);
+        if (sid === activeSessionRef.current) {
+          setComposerText((draft) => draft || rawText);
+          setPendingAttachments((current) => [...new Set([...atts, ...current])]);
+          setPendingQuotes((current) => [...quotesToSend, ...current]);
+          showToast(tr("模型或推理强度设置失败，请重新选择。"));
+        }
+        return;
+      }
       if (atts.length > 0) {
         setSourcesBySession((prev) => ({
           ...prev,
@@ -1901,7 +1915,7 @@ export const App: React.FC = () => {
           .catch(() => {});
       }
     } catch (err: any) {
-      const sid = activeSessionRef.current;
+      const sid = sessionId;
       const rawErr = String(err?.message || err || "");
       const cleaned = rawErr.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "").trim();
       const friendlyError = /rate\s*limit|429|too many requests/i.test(cleaned)
@@ -1918,7 +1932,7 @@ export const App: React.FC = () => {
         });
       }
     } finally {
-      const sid = activeSessionRef.current;
+      const sid = sessionId;
       if (sid) {
         setRunningSessions((prev) => ({ ...prev, [sid]: false }));
         refreshSessionTelemetry(sid);
@@ -1944,6 +1958,36 @@ export const App: React.FC = () => {
       setPendingPermission(null);
       refreshGit(sessionCwd);
       refreshSessions();
+    }
+  };
+
+  const reviseUserMessage = async (message: ChatMessage, editedText?: string) => {
+    const sid = activeSessionId;
+    if (!sid || runningSessions[sid] || revising.current.has(sid)) {
+      throw new Error(tr("请等待本轮回复结束，或先停止生成。"));
+    }
+    revising.current.add(sid);
+    try {
+      await pendingSelection(sid);
+      const request = rewindRequest(sid, messagesBySessionRef.current[sid] || [], message);
+      const res = await window.stark.rewindSession(request);
+      if (!res.ok) throw new Error(res.error || tr("无法撤回这条消息，请重新打开对话后重试。"));
+      setMessagesBySession((prev) => ({ ...prev, [sid]: beforeMessage(prev[sid] || [], message.id) }));
+      if (editedText !== undefined) {
+        await handleSend({ revision: message }, editedText);
+      } else {
+        refreshSessionTelemetry(sid);
+        if (sid === activeSessionRef.current && !composerTextRef.current &&
+            !pendingAttachmentsRef.current.length && !pendingQuotesRef.current.length) {
+          setComposerText(message.text);
+          setPendingAttachments(message.attachments || []);
+          setPendingQuotes(message.quotes || []);
+          if (message.imageThumbs) setAttachmentThumbs((prev) => ({ ...prev, ...message.imageThumbs }));
+          requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer-textarea")?.focus());
+        }
+      }
+    } finally {
+      revising.current.delete(sid);
     }
   };
 
@@ -2436,6 +2480,29 @@ export const App: React.FC = () => {
     [resolvedLang]
   );
 
+  const changeSelection = async (modelId: string | null, effort: string, model?: ModelOption) => {
+    if (modelId) {
+      setSelectedModel(modelId);
+      const target = model ?? models.find((m) => m.modelId === modelId);
+      if (target?.contextWindow) setContextTotalTokens(target.contextWindow);
+    }
+    setReasoningEffort(effort);
+    if (!activeSessionId) return true;
+    if (!selectionFor(activeSessionId)) {
+      rememberSelection(activeSessionId, [], { modelId: selectedModel, effort: reasoningEffort });
+    }
+    try {
+      await applySelection(activeSessionId, modelId, effort);
+      return true;
+    } catch {
+      if (activeSessionRef.current === activeSessionId && !pendingSelection(activeSessionId)) {
+        restoreSelection(activeSessionId);
+        showToast(tr("模型或推理强度设置失败，请重新选择。"));
+      }
+      return false;
+    }
+  };
+
   const handleToggleManagedPlugin = useCallback(
     async (pluginId: string, enabled: boolean) => {
       const res = await window.stark.togglePlugin(pluginId, enabled);
@@ -2668,24 +2735,21 @@ export const App: React.FC = () => {
           if (preferredModelId) {
             setSelectedModel(preferredModelId);
             const found = nextModels.find((m) => m.modelId === preferredModelId);
+            setReasoningEffort(effortCatalog(found, "", false).defaultLevel?.id ?? "");
             if (found?.contextWindow) setContextTotalTokens(found.contextWindow);
           } else if (nextModels.length > 0 && !nextModels.some((m) => m.modelId === selectedModel)) {
             setSelectedModel(nextModels[0].modelId);
+            setReasoningEffort(effortCatalog(nextModels[0], "", false).defaultLevel?.id ?? "");
           }
         }}
-        onSelectModelAndBack={async (modelId) => {
-          setSelectedModel(modelId);
-          const found = models.find((m) => m.modelId === modelId);
-          if (found?.contextWindow) setContextTotalTokens(found.contextWindow);
-          if (activeSessionId) {
-            await window.stark
-              .setConfigOption({
-                sessionId: activeSessionId,
-                configId: "model",
-                value: { value: modelId },
-              })
-              .catch(() => {});
-          }
+        onSelectModelAndBack={async (found) => {
+          const modelId = found.modelId;
+          const prefs = desktopState.effortSlider;
+          const previous = effortCatalog(models.find((m) => m.modelId === selectedModel), reasoningEffort, !!prefs?.showOff);
+          const next = modelId !== selectedModel
+            ? effortAfterSwitch(previous, found, prefs?.carryEffort !== false, !!prefs?.showOff)
+            : reasoningEffort;
+          if (!await changeSelection(modelId, next, found)) return;
           setSettingsOpen(false);
           setActiveNav("chat");
           showToast(`已切换模型为 ${found?.name || modelId}`);
@@ -2822,6 +2886,10 @@ export const App: React.FC = () => {
         customCss={powertoolsState.customCss}
       />
     )}
+    <SliderPreferences.Provider value={{
+      settings: desktopState.effortSlider,
+      onChange: (effortSlider) => updateState({ effortSlider }),
+    }}>
     <div className={`app-shell ${appMode === "friday" && activeNav === "chat" ? "friday-mode" : ""}`}>
       {(appMode !== "friday" || activeNav !== "chat") && (
       <Sidebar
@@ -3434,7 +3502,9 @@ export const App: React.FC = () => {
                   />
                 ) : (
                   <MessageStream
+                    key={activeSessionId}
                     messages={activeMessages}
+                    onReviseUserMessage={reviseUserMessage}
                     activeCwd={activeCwd}
                     gitStatus={gitStatus}
                     isRunning={isCurrentRunning}
@@ -3521,6 +3591,7 @@ export const App: React.FC = () => {
                 )}
 
                 <Composer
+                  sessionKey={currentParentThreadKey}
                   isNewChat={!activeSessionId}
                   appMode={appMode}
                   value={composerText}
@@ -3596,54 +3667,21 @@ export const App: React.FC = () => {
                   disabled={!backendStatus?.running}
                   models={models}
                   selectedModel={selectedModel}
-                  onSelectModel={async (mId) => {
+                  onSelectModel={async (mId, effort) => {
                     const prevModel = models.find((m) => m.modelId === selectedModel)?.name || selectedModel;
                     const nextModel = models.find((m) => m.modelId === mId)?.name || mId;
-                    setSelectedModel(mId);
-                    const nextObj = models.find((m) => m.modelId === mId);
-                    if (nextObj?.contextWindow) setContextTotalTokens(nextObj.contextWindow);
-                    if (activeSessionId) {
-                      await window.stark
-                        .setConfigOption({
-                          sessionId: activeSessionId,
-                          configId: "model",
-                          value: { value: mId },
-                        })
-                        .catch(() => {});
-                      if (prevModel !== nextModel && activeMessages.length > 0) {
-                        appendSessionEvent(activeSessionId, `模型已从 ${prevModel} 切换为 ${nextModel}`, "model");
-                      }
+                    if (!await changeSelection(mId, effort)) return;
+                    if (activeSessionId && prevModel !== nextModel && activeMessages.length > 0) {
+                      appendSessionEvent(activeSessionId, `模型已从 ${prevModel} 切换为 ${nextModel}`, "model");
                     }
                   }}
                   reasoningEffort={reasoningEffort}
                   onSelectReasoning={async (effValue, nextLabel) => {
                     const activeM = models.find((m) => m.modelId === selectedModel) || models[0];
-                    const rawEffs = activeM?.reasoningEfforts || [];
-                    const prevIdx = Math.max(
-                      0,
-                      rawEffs.findIndex((e) => e.value === reasoningEffort || e.id === reasoningEffort)
-                    );
-                    const prevLabel = getChineseEffortLabel(
-                      rawEffs[prevIdx] || { id: reasoningEffort, value: reasoningEffort, label: reasoningEffort },
-                      prevIdx,
-                      rawEffs.length || 4
-                    );
-                    setReasoningEffort(effValue);
-                    if (activeSessionId) {
-                      await window.stark
-                        .setConfigOption({
-                          sessionId: activeSessionId,
-                          configId: "reasoning_effort",
-                          value: { value: effValue },
-                        })
-                        .catch(() => {});
-                      if (prevLabel !== nextLabel && activeMessages.length > 0) {
-                        appendSessionEvent(
-                          activeSessionId,
-                          `推理强度已从 ${prevLabel} 调整为 ${nextLabel}`,
-                          "effort"
-                        );
-                      }
+                    const prevLabel = effortCatalog(activeM, reasoningEffort, true).selected?.name || reasoningEffort;
+                    if (!await changeSelection(null, effValue)) return;
+                    if (activeSessionId && prevLabel !== nextLabel && activeMessages.length > 0) {
+                      appendSessionEvent(activeSessionId, `推理强度已从 ${prevLabel} 调整为 ${nextLabel}`, "effort");
                     }
                   }}
                   subagentBoost={subagentBoost}
@@ -3938,6 +3976,7 @@ export const App: React.FC = () => {
         </div>
       )}
     </div>
+    </SliderPreferences.Provider>
     </I18nProvider>
   );
 };

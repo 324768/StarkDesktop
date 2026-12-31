@@ -30,7 +30,7 @@ interface ProvidersSectionProps {
   models: ModelOption[];
   backendStatus: BackendStatus | null;
   onModelsUpdated: (nextModels: ModelOption[], preferredModelId?: string) => void;
-  onSelectModelAndBack?: (modelId: string) => void;
+  onSelectModelAndBack?: (model: ModelOption) => void;
 }
 
 interface ProviderPreset {
@@ -423,6 +423,7 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
     setStore(res.store);
     const preferred = res.models.find((m) => m.providerId === id)?.modelId || res.models[0]?.modelId;
     onModelsUpdated(res.models, preferred);
+    return res.models;
   };
 
   const handleDelete = async (p: CustomModelProvider) => {
@@ -535,7 +536,7 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
                       className="provider-model-chip"
                       style={{ cursor: "pointer" }}
                       title={t("点击切换到此模型")}
-                      onClick={() => onSelectModelAndBack?.(m.modelId)}
+                      onClick={() => onSelectModelAndBack?.(m)}
                     >
                       {m.name || m.modelId}
                     </button>
@@ -607,9 +608,6 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
                   {p.models.length > 0 && (
                     <div className="provider-model-chips">
                       {p.models.map((mId) => {
-                        const catalogMatch = models.find(
-                          (m) => m.providerId === p.id && m.modelId.endsWith(mId)
-                        );
                         return (
                           <button
                             key={mId}
@@ -618,10 +616,10 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
                             style={{ cursor: "pointer" }}
                             title={t("点击切换到此模型并开始使用")}
                             onClick={async () => {
-                              if (!isActive) {
-                                await handleSetActive(p.id, p.name);
-                              }
-                              onSelectModelAndBack?.(catalogMatch?.modelId || `${p.id}/${mId}`);
+                              const catalog = isActive ? models : await handleSetActive(p.id, p.name);
+                              const match = catalog.find((m) => m.providerId === p.id &&
+                                (m.modelId === mId || m.modelId.endsWith("/" + mId)));
+                              if (match) onSelectModelAndBack?.(match);
                             }}
                           >
                             {mId}

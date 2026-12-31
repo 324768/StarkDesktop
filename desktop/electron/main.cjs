@@ -21,7 +21,7 @@ const fs = require("fs");
 const http = require("http");
 const os = require("os");
 const path = require("path");
-const { AcpBridge, detectSystemProxyEnv } = require("./acp-bridge.cjs");
+const { AcpBridge, detectSystemProxyEnv, resolveBackendBinary } = require("./acp-bridge.cjs");
 const gitService = require("./git-service.cjs");
 const { TerminalService } = require("./terminal-service.cjs");
 const providerService = require("./provider-service.cjs");
@@ -34,6 +34,7 @@ const companionService = require("./companion-service.cjs");
 const settingsExtraService = require("./settings-extra-service.cjs");
 const personalizationService = require("./personalization-service.cjs");
 const { ConnectionsService } = require("./connections-service.cjs");
+const { liveSessionUpdates, createSessionActions } = require("./message-rewind.cjs");
 const freefallService = require("./freefall-service.cjs");
 const { BrowserBridge } = require("./browser-bridge.cjs");
 const { buildStarkSystemPrompt } = require("./stark-system-prompt.cjs");
@@ -164,17 +165,7 @@ function readSessionHistoryFromDisk(sessionId, cwd) {
   };
 
   try {
-    const lines = fs.readFileSync(updatesFile, "utf8").split("\n");
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      let obj;
-      try {
-        obj = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (obj?.method !== "session/update") continue;
+    for (const obj of liveSessionUpdates(fs.readFileSync(updatesFile, "utf8"))) {
       const upd = obj?.params?.update;
       const kind = upd?.sessionUpdate;
       if (!kind) continue;
@@ -186,7 +177,7 @@ function readSessionHistoryFromDisk(sessionId, cwd) {
         if (!text) continue;
         finalizeAssistant();
         const last = messages[messages.length - 1];
-        if (last && last.role === "user") {
+        if (!obj.startsPrompt && last && last.role === "user") {
           last.text += text;
         } else {
           messages.push({ id: nextId("hist-u"), role: "user", text, timestamp: tsMs, streaming: false });
@@ -413,21 +404,11 @@ function readSessionMessageTimestamps(sessionId, cwd) {
   ]);
 
   try {
-    const lines = fs.readFileSync(updatesFile, "utf8").split("\n");
     let currentRole = null;
     let currentUserStartMs = null;
     let currentAssistantEntry = null;
 
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      let obj;
-      try {
-        obj = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (obj?.method !== "session/update") continue;
+    for (const obj of liveSessionUpdates(fs.readFileSync(updatesFile, "utf8"))) {
       const kind = obj?.params?.update?.sessionUpdate;
       if (!kind) continue;
 
@@ -435,7 +416,7 @@ function readSessionMessageTimestamps(sessionId, cwd) {
       const tsMs = Number.isFinite(rawTs) && rawTs > 0 ? (rawTs > 1e12 ? rawTs : rawTs * 1000) : null;
 
       if (kind === "user_message_chunk") {
-        if (currentRole !== "user") {
+        if (obj.startsPrompt || currentRole !== "user") {
           currentRole = "user";
           currentAssistantEntry = null;
           currentUserStartMs = tsMs;
@@ -545,7 +526,7 @@ async function ensureAcpSessionLoaded(sessionId) {
       sessionId,
       cwd,
       mcpServers: [],
-      _meta: buildAcpSessionMeta(st, { rules: cached.rules }),
+      _meta: buildAcpSessionMeta(st, { noReplay: true, rules: cached.rules }),
     });
     loadedAcpSessions.add(sessionId);
   } finally {
@@ -929,6 +910,7 @@ function readDesktopState() {
 }
 
 const MOBILE_UI_SYNC_KEYS = [
+  "effortSlider",
   "welcomeLogoId",
   "customWelcomeLogos",
   "welcomeLogoScale",
@@ -937,6 +919,9 @@ const MOBILE_UI_SYNC_KEYS = [
   "theme",
   "appLanguage",
   "voice",
+  "projects",
+  "pinnedProjects",
+  "threadProjects",
 ];
 
 function writeDesktopState(patch) {
@@ -1417,7 +1402,7 @@ function readCachedModels() {
           description: m.description || "",
           contextWindow: m.context_window || null,
           supportsReasoningEffort: Boolean(m.supports_reasoning_effort),
-          defaultReasoningEffort: m.reasoning_effort || "high",
+          defaultReasoningEffort: m.reasoning_effort || (m.supports_reasoning_effort ? "high" : undefined),
           reasoningEfforts: Array.isArray(m.reasoning_efforts) ? m.reasoning_efforts : [],
           baseUrl: m.base_url || "",
           providerId: "builtin-xai",
@@ -1457,11 +1442,9 @@ function scopeSessionResponseToActiveProvider(res) {
       _meta: {
         ...(match?._meta || {}),
         totalContextTokens: m.contextWindow || match?._meta?.totalContextTokens,
-        reasoningEfforts:
-          (Array.isArray(m.reasoningEfforts) && m.reasoningEfforts.length > 0
-            ? m.reasoningEfforts
-            : match?._meta?.reasoningEfforts) || [],
-        reasoningEffort: m.defaultReasoningEffort || match?._meta?.reasoningEffort || "high",
+        supportsReasoningEffort: match ? !!match._meta?.supportsReasoningEffort : m.supportsReasoningEffort,
+        reasoningEfforts: match ? match._meta?.reasoningEfforts || [] : m.reasoningEfforts,
+        reasoningEffort: match ? match._meta?.reasoningEffort : m.defaultReasoningEffort,
       },
     };
   });
@@ -1914,6 +1897,7 @@ function buildMobileDesktopUiState(state) {
     logoVariant: st.logoVariant || "auto",
     welcomeLogoId: activeLogo ? activeLogo.id : null,
     welcomeLogoScale: st.welcomeLogoScale ?? 100,
+    effortSlider: st.effortSlider || null,
     hasCustomWelcomeLogo: Boolean(activeLogo),
     customLogoVersion: activeLogo ? activeLogo.version : "",
     showThinkingOrb: Boolean(ptEnabled && ptCfg.progressOrb !== false),
@@ -1921,6 +1905,8 @@ function buildMobileDesktopUiState(state) {
     voiceEnabled: st.voice?.enabled !== false,
     voiceId: st.voice?.voiceId || "Juniper",
     voiceLang: st.voice?.language || "zh-CN",
+    projects: Array.isArray(st.projects) && st.projects.length > 0 ? st.projects : [REPO_ROOT],
+    pinnedProjects: Array.isArray(st.pinnedProjects) ? st.pinnedProjects : [],
   };
 }
 
@@ -3325,6 +3311,9 @@ function registerIpc() {
         ...prev,
         cwd: sessionCwd,
         modelId: scoped?.models?.currentModelId || prev.modelId,
+        reasoningEffort: scoped?.models?.currentModelId === res?.models?.currentModelId
+          ? res?.configOptions?.find((option) => option.id === "reasoning_effort")?.currentValue
+          : undefined,
       });
     }
     if (
@@ -3347,7 +3336,18 @@ function registerIpc() {
     return scoped;
   });
 
-  ipcMain.handle("acp:send-prompt", async (_, opts = {}) => {
+  const { trackPrompt, rewindSession } = createSessionActions({
+    ensureLoaded: ensureAcpSessionLoaded,
+    request: (method, params) => bridge.request(method, params),
+    readHistory: sid => readSessionHistoryFromDisk(sid, sessionContextCache.get(sid)?.cwd),
+    publish: event => {
+      broadcast("connections:remote-chat-event", event);
+      connectionsService.broadcastEvent(event);
+    },
+  });
+  ipcMain.handle("acp:rewind-session", (_, opts) => rewindSession(opts));
+
+  const sendDesktopPrompt = trackPrompt(async (opts) => {
     const sid = opts.sessionId;
     await ensureAcpSessionLoaded(sid);
     const cached = sessionContextCache.get(sid);
@@ -3383,22 +3383,15 @@ function registerIpc() {
     }
   });
 
+  ipcMain.handle("acp:send-prompt", (_, opts) => sendDesktopPrompt(opts));
   ipcMain.handle("acp:cancel-session", async (_, sessionId) => {
     await bridge.notify("session/cancel", { sessionId });
     return { ok: true };
   });
 
-  ipcMain.handle("acp:set-config-option", async (_, opts = {}) => {
+  async function setSessionConfig(opts = {}) {
     const sid = opts.sessionId;
     const normalizedVal = normalizeConfigOptionValue(opts.value);
-    if (sid) {
-      const prev = sessionContextCache.get(sid) || {};
-      if (opts.configId === "model" && typeof normalizedVal === "string") {
-        sessionContextCache.set(sid, { ...prev, modelId: normalizedVal });
-      } else if (opts.configId === "reasoning_effort" && typeof normalizedVal === "string") {
-        sessionContextCache.set(sid, { ...prev, reasoningEffort: normalizedVal });
-      }
-    }
     await ensureAcpSessionLoaded(sid);
     const applyConfig = async () => {
       const res = await bridge.request("session/set_config_option", {
@@ -3406,6 +3399,15 @@ function registerIpc() {
         configId: opts.configId,
         value: normalizedVal,
       });
+      if (sid) {
+        const prev = sessionContextCache.get(sid) || {};
+        if (opts.configId === "model" && typeof normalizedVal === "string") {
+          const effort = res?.configOptions?.find((option) => option.id === "reasoning_effort");
+          sessionContextCache.set(sid, { ...prev, modelId: normalizedVal, reasoningEffort: effort?.currentValue });
+        } else if (opts.configId === "reasoning_effort" && typeof normalizedVal === "string") {
+          sessionContextCache.set(sid, { ...prev, reasoningEffort: normalizedVal });
+        }
+      }
       if (sid && opts.configId === "model") {
         const cached = sessionContextCache.get(sid) || {};
         await reapplyStarkSystemPrompt(sid, cached.cwd, cached.rules);
@@ -3422,7 +3424,8 @@ function registerIpc() {
       }
       throw err;
     }
-  });
+  }
+  ipcMain.handle("acp:set-config-option", (_, opts) => setSessionConfig(opts));
 
   ipcMain.handle("acp:respond-permission", (_, opts = {}) => {
     bridge.respondPermission(opts.rpcId, opts.optionId, opts.cancelled);
@@ -4108,7 +4111,7 @@ function registerIpc() {
 
   // --- Connections (Control This Mac Mobile PWA + QR, Control Other Devices, Real SSH) ---
   let remotePreferredModelId = "";
-  let remotePreferredEffort = "high";
+  let remotePreferredEffort = "";
   let remoteWebSearchMode = "auto";
 
   connectionsService.setRuntimeHandlers({
@@ -4137,6 +4140,7 @@ function registerIpc() {
       const firstId = models[0]?.modelId || "";
       if (!remotePreferredModelId || (models.length > 0 && !models.some((m) => m.modelId === remotePreferredModelId))) {
         remotePreferredModelId = firstId;
+        remotePreferredEffort = models[0]?.defaultReasoningEffort || "";
       }
       return {
         models,
@@ -4192,6 +4196,9 @@ function registerIpc() {
         .filter((s) => s && s.sessionId && !sideSet.has(s.sessionId) && !archSet.has(s.sessionId))
         .map((s) => ({
           ...s,
+          modelId: sessionContextCache.get(s.sessionId)?.modelId || s.modelId,
+          reasoningEffort: sessionContextCache.get(s.sessionId)?.reasoningEffort ?? s.reasoningEffort,
+          projectRoot: st.threadProjects?.[s.sessionId] || s.projectRoot || s.cwd || "",
           title: st.threadTitles?.[s.sessionId] || s.title || s.sessionId?.slice(0, 8),
         }));
     },
@@ -4242,39 +4249,16 @@ function registerIpc() {
       return scoped;
     },
     setConfigOption: async (opts = {}) => {
-      if (opts.configId === "model" && typeof opts.value === "string") {
-        remotePreferredModelId = opts.value;
-      } else if (opts.configId === "reasoning_effort" && typeof opts.value === "string") {
-        remotePreferredEffort = opts.value;
-      } else if (opts.configId === "web_search" && typeof opts.value === "string") {
+      if (opts.configId === "web_search" && typeof opts.value === "string") {
         remoteWebSearchMode = opts.value;
         return { ok: true, webSearchMode: remoteWebSearchMode };
       }
-      if (!opts.sessionId || !opts.configId) {
-        return {
-          ok: true,
-          currentModelId: remotePreferredModelId,
-          reasoningEffort: remotePreferredEffort,
-          webSearchMode: remoteWebSearchMode,
-        };
-      }
-      await ensureAcpSessionLoaded(opts.sessionId);
-      const cached = sessionContextCache.get(opts.sessionId) || {};
-      if (opts.configId === "model") {
-        sessionContextCache.set(opts.sessionId, { ...cached, modelId: opts.value });
-      } else if (opts.configId === "reasoning_effort") {
-        sessionContextCache.set(opts.sessionId, { ...cached, reasoningEffort: opts.value });
-      }
-      await bridge
-        .request("session/set_config_option", {
-          sessionId: opts.sessionId,
-          configId: opts.configId,
-          value: opts.value,
-        })
-        .catch(() => {});
-      if (opts.configId === "model") {
-        const stNow = readDesktopState();
-        await reapplyStarkSystemPrompt(opts.sessionId, cached.cwd || REPO_ROOT, stNow.customInstructions);
+      if (opts.sessionId && opts.configId) await setSessionConfig(opts);
+      if (opts.configId === "model" && typeof opts.value === "string") {
+        remotePreferredModelId = opts.value;
+        remotePreferredEffort = readCachedModels().find((m) => m.modelId === opts.value)?.defaultReasoningEffort || "";
+      } else if (opts.configId === "reasoning_effort" && typeof opts.value === "string") {
+        remotePreferredEffort = opts.value;
       }
       return {
         ok: true,
@@ -4283,7 +4267,8 @@ function registerIpc() {
         webSearchMode: remoteWebSearchMode,
       };
     },
-    sendPrompt: async (opts = {}) => {
+    rewindSession,
+    sendPrompt: trackPrompt(async (opts) => {
       const sid = opts.sessionId;
       await ensureAcpSessionLoaded(sid);
       const cached = sessionContextCache.get(sid) || {};
@@ -4292,27 +4277,13 @@ function registerIpc() {
       // Apply selected model & reasoning effort from mobile if changed
       const targetModel = opts.modelId || remotePreferredModelId;
       if (targetModel && targetModel !== cached.modelId) {
-        sessionContextCache.set(sid, { ...cached, modelId: targetModel });
-        await bridge
-          .request("session/set_config_option", {
-            sessionId: sid,
-            configId: "model",
-            value: targetModel,
-          })
-          .catch(() => {});
-        await reapplyStarkSystemPrompt(sid, cached.cwd || REPO_ROOT, st.customInstructions);
+        await setSessionConfig({ sessionId: sid, configId: "model", value: targetModel });
       }
       const targetEffort =
-        opts.reasoningEffort ||
+        opts.reasoningEffort ??
         (typeof opts.deepThink === "boolean" ? (opts.deepThink ? "high" : "low") : remotePreferredEffort);
       if (targetEffort) {
-        await bridge
-          .request("session/set_config_option", {
-            sessionId: sid,
-            configId: "reasoning_effort",
-            value: targetEffort,
-          })
-          .catch(() => {});
+        await setSessionConfig({ sessionId: sid, configId: "reasoning_effort", value: targetEffort });
       }
 
       // Update session title if still generic "新聊天"
@@ -4367,7 +4338,7 @@ function registerIpc() {
         connectionsService.broadcastTurnDone(sid);
         throw err;
       }
-    },
+    }),
     cancelSession: async (sessionId) => {
       await bridge.notify("session/cancel", { sessionId });
       broadcast("connections:remote-chat-event", { type: "turn_done", sessionId });
@@ -4388,8 +4359,8 @@ function registerIpc() {
   ipcMain.handle("connections:get-state", () => connectionsService.getState());
   ipcMain.handle("connections:start-server", (_, port) => connectionsService.startServer(port));
   ipcMain.handle("connections:stop-server", () => connectionsService.stopServer());
-  ipcMain.handle("connections:create-pairing", (_, accessMode) =>
-    connectionsService.createPairingSession(accessMode)
+  ipcMain.handle("connections:create-pairing", (_, accessMode, renewId) =>
+    connectionsService.createPairingSession(accessMode, renewId)
   );
   ipcMain.handle("connections:update-server-config", (_, patch) =>
     connectionsService.updateServerConfig(patch)

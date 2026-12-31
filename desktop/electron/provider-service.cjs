@@ -82,6 +82,17 @@ function stripManagedBlock(tomlText) {
   return tomlText.trimEnd();
 }
 
+// The renderer and the ACP catalog must offer the same selectors. DeepSeek's
+// Chat Completions API maps medium and xhigh to high. Off needs a separate
+// thinking switch, so it is not advertised as an effort on this transport.
+// https://api-docs.deepseek.com/guides/thinking_mode/
+function providerEfforts(backend, modelId) {
+  if (backend === "chat_completions" && /(?:^|\/)deepseek-(?:flash|v4-(?:flash|pro))$/i.test(modelId)) {
+    return ["low", "high", "max"];
+  }
+  return [];
+}
+
 function buildManagedTomlBlock(store, hasExternalModelsSection = false) {
   const providers = (store.providers || []).filter((p) => p && p.baseUrl);
   if (providers.length === 0) return "";
@@ -156,6 +167,11 @@ function buildManagedTomlBlock(store, hasExternalModelsSection = false) {
       lines.push(`name = ${tomlString(displayName)}`);
       lines.push(`description = ${tomlString(`${p.name} · ${baseUrl}`)}`);
       lines.push(`model_provider = ${tomlString(pKey)}`);
+      const efforts = providerEfforts(backend, mId);
+      if (efforts.length) {
+        lines.push(`reasoning_efforts = [${efforts.map(tomlString).join(", ")}]`);
+        lines.push('reasoning_effort = "high"');
+      }
       if (p.kind === "bedrock-mantle" || backend === "responses") {
         if (p.kind === "bedrock-mantle") {
           lines.push(`reasoning_summary = "none"`);
@@ -225,7 +241,9 @@ function buildCustomModelOptions(store, activeOnly = false) {
       const mId = String(rawModelId || "").trim();
       if (!mId) continue;
       const catalogKey = makeCatalogKey(pKey, mId);
-      const isReasoner = /reasoner|r1|o1|o3|o4|thinking|qwq/i.test(mId);
+      const backend = p.apiBackend || "chat_completions";
+      const efforts = providerEfforts(backend, mId);
+      const supported = efforts.length > 0 || backend === "messages";
       out.push({
         modelId: catalogKey,
         name:
@@ -234,15 +252,9 @@ function buildCustomModelOptions(store, activeOnly = false) {
             : mId,
         description: `${p.name} (${normalizeBaseUrl(p.baseUrl)})`,
         contextWindow: Number(p.contextWindow) || 128000,
-        supportsReasoningEffort: isReasoner,
-        defaultReasoningEffort: isReasoner ? "high" : "medium",
-        reasoningEfforts: isReasoner
-          ? [
-              { id: "low", value: "low", label: "低" },
-              { id: "medium", value: "medium", label: "中" },
-              { id: "high", value: "high", label: "高", default: true },
-            ]
-          : [],
+        supportsReasoningEffort: supported,
+        defaultReasoningEffort: supported ? "high" : undefined,
+        reasoningEfforts: efforts.map((value) => ({ id: value, value, label: value, default: value === "high" })),
         baseUrl: normalizeBaseUrl(p.baseUrl),
         providerId: p.id,
         providerName: p.name,

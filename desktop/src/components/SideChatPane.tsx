@@ -4,7 +4,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Loader2,
   MessageCirclePlus,
   MessageSquareText,
   Mic,
@@ -15,6 +14,11 @@ import {
 } from "lucide-react";
 import type { ApprovalMode, ChatMessage, ModelOption, SideChatRecord, ToolCallItem } from "../types";
 import { CodexMarkdown } from "./CodexMarkdown";
+import { ThinkingStatus } from "./ThinkingStatus";
+import { UserMessageBody } from "./UserMessageBody";
+import { beforeMessage, rewindRequest } from "../utils/messageRevision";
+import { effortCatalog } from "./effort/levels";
+import { applySelection, pendingSelection, rememberSelection, selectionFor } from "./effort/session";
 import { PowerSlider } from "./PowerSlider";
 import { QuoteDetailTrigger } from "./QuoteDetailPopover";
 import { useI18n } from "../i18n";
@@ -96,6 +100,8 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
   const [messages, setMessages] = useState<ChatMessage[]>(() => savedRecord?.messages || []);
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<string[]>([]);
+  const draftRef = useRef({ input, pendingQuote, attachments });
+  draftRef.current = { input, pendingQuote, attachments };
   const [isRunning, setIsRunning] = useState(false);
   const [sideSessionId, setSideSessionId] = useState<string | null>(
     () => savedRecord?.sessionId || null
@@ -104,8 +110,12 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
   const [listening, setListening] = useState(false);
 
   // Independent model, effort, boost & approval mode for this Side Chat tab
-  const [sideModel, setSideModel] = useState<string>(savedRecord?.modelId || selectedModel);
-  const [sideEffort, setSideEffort] = useState<string>(savedRecord?.reasoningEffort || reasoningEffort);
+  const [requestedModel, setSideModel] = useState(savedRecord?.modelId || selectedModel);
+  const [requestedEffort, setSideEffort] = useState(savedRecord?.reasoningEffort ?? reasoningEffort);
+  const [selectionError, setSelectionError] = useState("");
+  const model = models.find((m) => m.modelId === (requestedModel || selectedModel)) ?? models[0];
+  const sideModel = model?.modelId || requestedModel || selectedModel;
+  const sideEffort = effortCatalog(model, requestedEffort, true).selected?.id ?? "";
   const [sideBoost, setSideBoost] = useState<boolean>(false);
   const [sideApproval, setSideApproval] = useState<ApprovalMode>(approvalMode);
   const [approvalMenuOpen, setApprovalMenuOpen] = useState(false);
@@ -115,6 +125,7 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
   sessionRef.current = sideSessionId;
   // Tracks whether an existing persisted ACP sessionId has been loaded into the current backend process
   const sessionLoadedInBackendRef = useRef<boolean>(false);
+  const replaying = useRef(false);
   const onSyncRef = useRef(onSyncSideChat);
   onSyncRef.current = onSyncSideChat;
   const onRegisterRef = useRef(onRegisterSideChatSession);
@@ -130,7 +141,7 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
     const firstUser = nextMessages.find((m) => m.role === "user");
     const derivedTitle = firstUser?.text
       ? firstUser.text.replace(/\s+/g, " ").trim().slice(0, 32)
-      : savedRecord?.title || "侧边聊天";
+      : "侧边聊天";
     onSyncRef.current({
       id: sideChatId,
       parentThreadKey,
@@ -139,13 +150,21 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
       messages: nextMessages.map((m) => ({ ...m, streaming: false })),
       updatedAt: Date.now(),
       modelId: mId || sideModel || selectedModel,
-      reasoningEffort: eff || sideEffort || reasoningEffort,
+      reasoningEffort: eff ?? sideEffort,
     });
   };
 
   useEffect(() => {
-    if (!sideModel && selectedModel) setSideModel(selectedModel);
-  }, [selectedModel, sideModel]);
+    if (!requestedModel && selectedModel) setSideModel(selectedModel);
+  }, [selectedModel, requestedModel]);
+
+  const restoreSelection = (sid: string) => {
+    const confirmed = selectionFor(sid);
+    if (!confirmed || sessionRef.current !== sid || pendingSelection(sid)) return;
+    setSideModel(confirmed.modelId);
+    setSideEffort(confirmed.effort);
+    persistSnapshot(messages, sid, confirmed.modelId, confirmed.effort);
+  };
 
   useEffect(() => {
     const onDocDown = (e: MouseEvent) => {
@@ -189,6 +208,9 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
       const update = params.update;
       if (!update) return;
       const kind = update.sessionUpdate;
+      // History already comes from the side-chat snapshot. Do not replay it on resume.
+      if (replaying.current ||
+          !["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].includes(kind)) return;
 
       setMessages((prev) => {
         const list = [...prev];
@@ -270,17 +292,19 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
     }
   };
 
-  const handleSend = async () => {
-    const raw = input.trim();
-    const quote = pendingQuote.trim();
-    if (isRunning || (!raw && !quote && attachments.length === 0)) return;
+  const handleSend = async (original?: ChatMessage, editedText?: string) => {
+    const undo = original && editedText === undefined;
+    const raw = (original ? editedText ?? "" : input).trim();
+    const quote = (original ? original.quotes?.[0]?.quoteText ?? "" : pendingQuote).trim();
+    const files = original ? original.attachments ?? [] : attachments;
+    if (isRunning || (!undo && !raw && !quote && !files.length)) return;
 
     const promptParts: string[] = [];
     if (quote) {
       promptParts.push(`引用自当前主聊天的片段：\n> ${quote.replace(/\n/g, "\n> ")}`);
     }
-    if (attachments.length > 0) {
-      promptParts.push(`附加文件：\n${attachments.map((p) => `- ${p}`).join("\n")}`);
+    if (files.length > 0) {
+      promptParts.push(`附加文件：\n${files.map((p) => `- ${p}`).join("\n")}`);
     }
     if (raw) promptParts.push(raw);
     if (sideBoost && raw) {
@@ -292,10 +316,10 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
       id: uid("su"),
       role: "user",
       text: raw || "请解释一下上面这段引用内容",
-      quotes: quote
+      quotes: original ? original.quotes : quote
         ? [{ id: uid("sq"), messageId: "main", quoteText: quote, comment: "", createdAt: Date.now() }]
         : undefined,
-      attachments: attachments.length ? [...attachments] : undefined,
+      attachments: files.length ? [...files] : undefined,
       timestamp: Date.now(),
     };
     const draftAssist: ChatMessage = {
@@ -308,26 +332,28 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
       streaming: true,
     };
 
-    setInput("");
-    setPendingQuote("");
-    setAttachments([]);
-    const optimisticMessages = [...messages, userBubble, draftAssist];
-    setMessages(optimisticMessages);
-    persistSnapshot([...messages, userBubble], sessionRef.current);
+    setSelectionError("");
     setIsRunning(true);
 
     const startedAt = Date.now();
+    let ready = false;
     try {
       let sid = sessionRef.current;
+      if (original && !sid) throw new Error(t("无法撤回这条消息，请重新打开对话后重试。"));
+      if (sid) await pendingSelection(sid);
 
       // If resuming a persisted side-chat session after tab close/app restart, ensure backend loaded it
       if (sid && !sessionLoadedInBackendRef.current) {
+        replaying.current = true;
         try {
-          await window.stark.loadSession({ sessionId: sid, cwd: activeCwd });
-          sessionLoadedInBackendRef.current = true;
-        } catch {
+          const loaded = await window.stark.loadSession({ sessionId: sid, cwd: activeCwd });
+          rememberSelection(sid, loaded?.configOptions, { modelId: loaded?.models?.currentModelId });
+        } catch (error) {
+          if (original) throw error;
           // Persisted session no longer exists in backend; seamlessly create a new one with prior side-chat history
           sid = null;
+        } finally {
+          replaying.current = false;
         }
       }
 
@@ -361,34 +387,48 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
         });
         sid = created.sessionId;
         sessionRef.current = sid;
-        sessionLoadedInBackendRef.current = true;
         setSideSessionId(sid);
         // Immediately register this sessionId so it is excluded from the left sidebar
-        if (sid) onRegisterRef.current?.(sid);
-        persistSnapshot([...messages, userBubble], sid);
-
-        const effModel = sideModel || selectedModel;
-        if (effModel) {
-          await window.stark
-            .setConfigOption({
-              sessionId: sid!,
-              configId: "model",
-              value: { value: effModel },
-            })
-            .catch(() => {});
-        }
-        if (sideEffort) {
-          await window.stark
-            .setConfigOption({
-              sessionId: sid!,
-              configId: "reasoning_effort",
-              value: { value: sideEffort },
-            })
-            .catch(() => {});
+        if (sid) {
+          onRegisterRef.current?.(sid);
+          rememberSelection(sid, created.configOptions, { modelId: created.models?.currentModelId });
         }
       }
 
-      await window.stark.sendPrompt({ sessionId: sid!, text: fullPrompt });
+      if (!sid) throw new Error("Missing side-chat session");
+      const current = selectionFor(sid);
+      const changeModel = current?.modelId !== sideModel;
+      if (!undo && (changeModel || current?.effort !== sideEffort)) {
+        await applySelection(sid, changeModel ? sideModel : null, sideEffort);
+      }
+      sessionLoadedInBackendRef.current = true;
+
+      // Wait for the conversation rewind before changing the saved side-chat snapshot.
+      const history = original ? beforeMessage(messages, original.id) : messages;
+      if (original) {
+        const result = await window.stark.rewindSession(rewindRequest(sid, messages, original));
+        if (!result.ok) throw new Error(result.error || t("无法撤回这条消息，请重新打开对话后重试。"));
+        if (undo) {
+          setMessages(history);
+          persistSnapshot(history, sid);
+          const draft = draftRef.current;
+          if (!draft.input && !draft.pendingQuote && !draft.attachments.length) {
+            setInput(original.text);
+            setPendingQuote(quote);
+            setAttachments(files);
+            textareaRef.current?.focus();
+          }
+          return;
+        }
+      } else {
+        setInput((value) => value === input ? "" : value);
+        setPendingQuote((value) => value === pendingQuote ? "" : value);
+        setAttachments((currentFiles) => currentFiles.filter((file) => !files.includes(file)));
+      }
+      ready = true;
+      setMessages([...history, userBubble, draftAssist]);
+      persistSnapshot([...history, userBubble], sid);
+      await window.stark.sendPrompt({ sessionId: sid, text: fullPrompt });
       const elapsed = Date.now() - startedAt;
       setMessages((prev) => {
         const list = [...prev];
@@ -400,6 +440,12 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
         return list;
       });
     } catch (err: any) {
+      if (!ready) {
+        if (original) throw err;
+        if (sessionRef.current) restoreSelection(sessionRef.current);
+        setSelectionError(t("侧边聊天未能发送，请检查模型设置后重试。"));
+        return;
+      }
       setMessages((prev) => {
         const list = [...prev];
         const last = list[list.length - 1];
@@ -421,32 +467,25 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
   const activeApprovalObj =
     SIDE_APPROVAL_OPTIONS.find((a) => a.id === sideApproval) || SIDE_APPROVAL_OPTIONS[0];
 
-  const handleSelectSideModel = async (mId: string) => {
+  const selectSide = async (mId: string, effort: string) => {
+    setSelectionError("");
     setSideModel(mId);
-    if (sessionRef.current) {
-      await window.stark
-        .setConfigOption({
-          sessionId: sessionRef.current,
-          configId: "model",
-          value: { value: mId },
-        })
-        .catch(() => {});
+    setSideEffort(effort);
+    const sid = sessionRef.current;
+    if (!sid) {
+      persistSnapshot(messages, null, mId, effort);
+      return;
     }
+    const confirmed = selectionFor(sid) ?? rememberSelection(sid, [], { modelId: sideModel, effort: sideEffort });
+    try {
+      await applySelection(sid, mId === sideModel && mId === confirmed.modelId ? null : mId, effort);
+    } catch {
+      if (sessionRef.current === sid && !pendingSelection(sid)) setSelectionError(t("模型或推理强度设置失败，请重新选择。"));
+    }
+    restoreSelection(sid);
   };
 
-  const handleSelectSideEffort = async (effValue: string) => {
-    setSideEffort(effValue);
-    if (sessionRef.current) {
-      await window.stark
-        .setConfigOption({
-          sessionId: sessionRef.current,
-          configId: "reasoning_effort",
-          value: { value: effValue },
-        })
-        .catch(() => {});
-    }
-  };
-
+  let remainingTurns = messages.filter((m) => m.role === "user").length;
   return (
     <div className="side-chat-pane">
       {/* Message Area or Centered Codex Empty State (Screenshot 6) */}
@@ -461,6 +500,7 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
           <div className="side-chat-messages">
             {messages.map((msg) => {
               if (msg.role === "user") {
+                remainingTurns -= 1;
                 return (
                   <div key={msg.id} className="msg-user-wrap">
                     <div className="user-msg-stack" style={{ maxWidth: "88%" }}>
@@ -500,47 +540,41 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
                           })}
                         </div>
                       )}
-                      {msg.text && <div className="msg-user-bubble">{msg.text}</div>}
+                      <UserMessageBody
+                        message={msg}
+                        isRunning={isRunning}
+                        laterTurns={remainingTurns}
+                        onRevise={handleSend}
+                      />
                     </div>
                   </div>
                 );
               }
               const hasTrace = Boolean(msg.thought || (msg.toolCalls && msg.toolCalls.length > 0));
               const traceOpen = Boolean(expandedTrace[msg.id]);
+              const toggleTrace = () => setExpandedTrace((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }));
+              const thinking = msg.streaming && !msg.error && (
+                !msg.text.trim() || msg.toolCalls?.some((tc) => tc.status === "in_progress" || tc.status === "pending")
+              );
               return (
                 <div key={msg.id} className="msg-assistant">
-                  {hasTrace && (
-                    <button
-                      className="turn-duration-btn"
-                      onClick={() =>
-                        setExpandedTrace((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
-                      }
-                    >
-                      {msg.streaming ? (
-                        <>
-                          <Loader2 size={12} className="spin" style={{ color: "var(--accent-blue)" }} />
-                          <span>{t("思考与执行中...")}</span>
-                        </>
-                      ) : (
-                        <span>
-                          {!msg.durationMs || msg.durationMs < 1000
-                            ? t("用时 < 1秒")
-                            : t("用时 {s}秒", { s: Math.floor(msg.durationMs / 1000) })}
-                        </span>
-                      )}
+                  {hasTrace && !msg.streaming && (
+                    <button type="button" className="turn-duration-btn" onClick={toggleTrace} aria-expanded={traceOpen}>
+                      <span>
+                        {!msg.durationMs || msg.durationMs < 1000
+                          ? t("用时 < 1秒")
+                          : t("用时 {s}秒", { s: Math.floor(msg.durationMs / 1000) })}
+                      </span>
                       {traceOpen ? <ChevronDown size={12.5} /> : <ChevronRight size={12.5} />}
                     </button>
                   )}
-                  {traceOpen && msg.thought && (
+                  {traceOpen && msg.thought && (!msg.streaming || thinking) && (
                     <div className="trace-narrative">
                       <div className="trace-thought-para">{msg.thought}</div>
                     </div>
                   )}
-                  {msg.text ? (
-                    <CodexMarkdown markdown={msg.text} style={{ fontSize: 13.5 }} />
-                  ) : msg.streaming ? (
-                    <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>...</div>
-                  ) : null}
+                  {msg.text && <CodexMarkdown markdown={msg.text} style={{ fontSize: 13.5 }} />}
+                  {thinking && <ThinkingStatus expanded={traceOpen} onToggle={msg.thought ? toggleTrace : undefined} />}
                   {msg.error && (
                     <div
                       style={{
@@ -564,6 +598,11 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
 
       {/* Embedded Codex Side Chat Composer (Screenshot 6 bottom-right) */}
       <div className="side-chat-composer-wrap">
+        {selectionError && (
+          <div role="alert" style={{ color: "var(--danger-fg)", fontSize: 12, padding: "4px 8px" }}>
+            {selectionError}
+          </div>
+        )}
         <div className="side-chat-composer-box">
           {(pendingQuote || attachments.length > 0) && (
             <div className="side-chat-quote-strip">
@@ -698,11 +737,12 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
 
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               <PowerSlider
+                sessionKey={sideChatId}
                 models={models}
-                selectedModel={sideModel || selectedModel}
-                onSelectModel={handleSelectSideModel}
+                selectedModel={sideModel}
+                onSelectModel={selectSide}
                 reasoningEffort={sideEffort}
-                onSelectReasoning={(effValue) => handleSelectSideEffort(effValue)}
+                onSelectReasoning={(effValue) => selectSide(sideModel, effValue)}
                 subagentBoost={sideBoost}
                 onToggleSubagentBoost={setSideBoost}
                 disabled={isRunning}
@@ -733,7 +773,7 @@ export const SideChatPane: React.FC<SideChatPaneProps> = ({
                   className="send-circle-btn"
                   style={{ width: 28, height: 28 }}
                   disabled={!input.trim() && !pendingQuote.trim() && attachments.length === 0}
-                  onClick={handleSend}
+                  onClick={() => handleSend()}
                   title={t("发送 (Enter)")}
                 >
                   <ArrowUp size={14} strokeWidth={2.3} />

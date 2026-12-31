@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   Bell,
   Check,
+  ChevronDown,
   ChevronRight,
   Cpu,
   Database,
@@ -57,6 +58,8 @@ import type {
 } from "../types";
 import { StarkAnimatedLogo } from "./StarkLogo";
 import { AppearanceVisualSection } from "./AppearanceVisualSection";
+import { SliderSettings } from "./effort/SliderSettings";
+import { normalizeSliderSettings } from "./effort/settings";
 import { DockIconSection } from "./DockIconSection";
 import { WelcomeLogoSection } from "./WelcomeLogoSection";
 import { VoiceSettingsSection } from "./VoiceSettingsSection";
@@ -111,7 +114,7 @@ interface SettingsPageProps {
   backendStatus: BackendStatus | null;
   models: ModelOption[];
   onModelsUpdated: (nextModels: ModelOption[], preferredModelId?: string) => void;
-  onSelectModelAndBack: (modelId: string) => void;
+  onSelectModelAndBack: (model: ModelOption) => void;
   plugins: PluginItem[];
   managedPlugins: ManagedPlugin[];
   skills: SkillItem[];
@@ -184,6 +187,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const { t } = useI18n();
   const [section, setSection] = useState(initialSection || "account");
   const [search, setSearch] = useState("");
+  const sliderHeading = React.useRef<HTMLDivElement>(null);
+  const [sliderOpen, setSliderOpen] = useState(false);
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [configPath, setConfigPath] = useState("");
   const [configContent, setConfigContent] = useState("");
@@ -200,6 +205,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   useEffect(() => {
     if (section !== "personalization") setPersSubViewActive(false);
+    if (section !== "appearance") setSliderOpen(false);
   }, [section]);
 
   useEffect(() => {
@@ -278,10 +284,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   ];
 
   const q = search.trim().toLowerCase();
+  const sliderMatch = !t("外观").toLowerCase().includes(q)
+    && [t("滑条设置"), t("推理强度")].some((label) => label.toLowerCase().includes(q));
   const filteredGroups = groups
     .map((g) => ({
       ...g,
-      items: q ? g.items.filter((i) => i.label.toLowerCase().includes(q)) : g.items,
+      items: q
+        ? g.items.filter((i) => i.label.toLowerCase().includes(q) || (i.id === "appearance" && sliderMatch))
+        : g.items,
     }))
     .filter((g) => g.items.length > 0);
 
@@ -334,11 +344,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <button
                   key={item.id}
                   className={`settings-nav-item ${section === item.id ? "active" : ""}`}
-                  onClick={() => setSection(item.id)}
+                  onClick={() => {
+                    setSection(item.id);
+                    if (item.id === "appearance" && sliderMatch) {
+                      setSliderOpen(true);
+                      requestAnimationFrame(() => sliderHeading.current?.scrollIntoView({ block: "start" }));
+                    }
+                  }}
                 >
                   <span className="menu-item-left">
                     <span style={{ color: "var(--text-secondary)", display: "inline-flex" }}>{item.icon}</span>
-                    <span>{item.label}</span>
+                    <span>{item.id === "appearance" && sliderMatch ? t("滑条设置") : item.label}</span>
                   </span>
                 </button>
               ))}
@@ -481,6 +497,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 onUpdateState={onUpdateState}
                 onChangeTheme={onChangeTheme}
               />
+
+              <div className="appearance-adv-header slider-settings-header" ref={sliderHeading}>
+                <button
+                  type="button"
+                  className="appearance-adv-toggle"
+                  aria-expanded={sliderOpen}
+                  onClick={() => setSliderOpen((open) => !open)}
+                >
+                  <span>{t("滑条设置")}</span>
+                  {sliderOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                </button>
+              </div>
+              {sliderOpen && (
+                <SliderSettings
+                  settings={normalizeSliderSettings(desktopState.effortSlider)}
+                  onChange={(effortSlider) => onUpdateState({ effortSlider })}
+                />
+              )}
 
               <DockIconSection desktopState={desktopState} onUpdateState={onUpdateState} />
 

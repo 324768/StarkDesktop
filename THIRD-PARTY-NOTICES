@@ -3511,6 +3511,17 @@ Additional requirements / notices:
   Upstream license expression: MIT/Apache-2.0. For this distribution, obligations are satisfied under: MIT.
 
 --------------------------------------------------------------------------------
+dsh-codex-effort-slider 2.0.8
+--------------------------------------------------------------------------------
+Source:  https://github.com/Microqian2th/dsh-codex-effort-slider/tree/5039272693cabb4e9ad666e9029df057ca31f21f
+License: MIT
+
+Copyright notice:
+  Copyright (c) 2026 dsh-codex-effort-slider contributors
+
+License text: see Part II — MIT
+
+--------------------------------------------------------------------------------
 dtoa 1.0.10
 --------------------------------------------------------------------------------
 Source:  https://github.com/dtolnay/dtoa

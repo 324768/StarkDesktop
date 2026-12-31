@@ -62,7 +62,8 @@ interface ComposerProps {
   disabled: boolean;
   models: ModelOption[];
   selectedModel: string;
-  onSelectModel: (modelId: string) => void;
+  sessionKey: string;
+  onSelectModel: (modelId: string, effort: string) => void;
   reasoningEffort: string;
   onSelectReasoning: (effortValue: string, label: string) => void;
   subagentBoost: boolean;
@@ -180,6 +181,7 @@ export const Composer: React.FC<ComposerProps> = ({
   models,
   selectedModel,
   onSelectModel,
+  sessionKey,
   reasoningEffort,
   onSelectReasoning,
   subagentBoost,
@@ -227,6 +229,16 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const [planMode, setPlanMode] = useState(false);
   const [goalMode, setGoalMode] = useState(false);
+  // A goal enabled by ∞ follows the draft into its first turn only in this chat.
+  const sliderGoal = useRef(false);
+  const previousChat = useRef({ sessionKey, isNewChat });
+  useEffect(() => {
+    const prev = previousChat.current;
+    previousChat.current = { sessionKey, isNewChat };
+    if (prev.sessionKey === sessionKey || (prev.isNewChat && !isNewChat)) return;
+    if (sliderGoal.current) setGoalMode(false);
+    sliderGoal.current = false;
+  }, [sessionKey, isNewChat]);
   const [voiceActive, setVoiceActive] = useState(false);
   const [voiceBars, setVoiceBars] = useState<number[]>(() => Array(56).fill(3));
   const [voiceTranscript, setVoiceTranscript] = useState("");
@@ -1016,6 +1028,7 @@ export const Composer: React.FC<ComposerProps> = ({
               <button
                 className="menu-item"
                 onClick={() => {
+                  sliderGoal.current = false;
                   setGoalMode((v) => !v);
                   setPopover("none");
                 }}
@@ -1330,8 +1343,12 @@ export const Composer: React.FC<ComposerProps> = ({
                 </div>
               )}
 
-              {/* Authentic Codex Power Slider */}
               <PowerSlider
+                sessionKey={sessionKey}
+                onEnableGoal={() => {
+                  if (!goalMode) sliderGoal.current = true;
+                  setGoalMode(true);
+                }}
                 models={models}
                 selectedModel={selectedModel}
                 onSelectModel={onSelectModel}
