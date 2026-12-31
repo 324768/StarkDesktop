@@ -497,7 +497,7 @@ items = ["action-required", "spinner", "activity", "session-name", "grok"]
 | VS Code | BEL | Yes | No |
 | Apple Terminal | BEL | No | No |
 | VTE (GNOME Terminal) | OSC 777 | Yes | No |
-| Grok Desktop | None (native) | N/A | N/A |
+| S.T.A.R.K. Desktop | None (native) | N/A | N/A |
 | Unknown | BEL | No | No |
 
 With `method = "auto"`, Grok detects the terminal brand and picks the best protocol. Set `method` explicitly to override that.

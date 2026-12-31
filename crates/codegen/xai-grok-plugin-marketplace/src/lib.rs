@@ -22,8 +22,8 @@ pub use error::MarketplaceError;
 pub use scanner::scan_marketplace;
 pub use types::*;
 
-/// Display name of the official xAI marketplace source.
-pub const OFFICIAL_SOURCE_NAME: &str = "xAI Official";
+/// Display name of the official S.T.A.R.K. marketplace source.
+pub const OFFICIAL_SOURCE_NAME: &str = "S.T.A.R.K. Official";
 
 /// Git URL of the official xAI marketplace source, auto-registered on first run.
 pub const OFFICIAL_SOURCE_GIT_URL: &str = "https://github.com/xai-org/plugin-marketplace.git";

@@ -696,7 +696,7 @@ async function querySingleProviderQuota(provider, isActive) {
     if (customRes) return { ...baseInfo, ...customRes };
   }
 
-  // 2) Built-in S.T.A.R.K. / xAI provider
+  // 2) Built-in S.T.A.R.K. provider
   if (provider.id === "builtin-xai") {
     // Also check if user has local Codex OAuth logged in as secondary info only when requested, here strictly report built-in
     const hasGrokAuth =
@@ -784,13 +784,13 @@ async function queryAllProviderQuotas(targetProviderId = null) {
   const activeId = store.activeProviderId || "builtin-xai";
 
   // Strictly show ONLY providers explicitly added in "Model providers & gateways"
-  // (include built-in S.T.A.R.K. / xAI ONLY when it is the active provider or no custom providers exist)
+  // (include built-in S.T.A.R.K. ONLY when it is the active provider or no custom providers exist)
   const allProviders = store.providers.map((p) => ({ ...p, _isActive: p.id === activeId }));
 
   if (activeId === "builtin-xai" || allProviders.length === 0 || targetProviderId === "builtin-xai") {
     allProviders.push({
       id: "builtin-xai",
-      name: "S.T.A.R.K. / xAI",
+      name: "S.T.A.R.K.",
       kind: "builtin",
       baseUrl: "内置提供商",
       models: [],

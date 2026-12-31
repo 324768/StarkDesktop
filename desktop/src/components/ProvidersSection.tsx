@@ -523,7 +523,7 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
             </div>
             <div style={{ minWidth: 0 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span className="settings-row-label">S.T.A.R.K. / xAI</span>
+                <span className="settings-row-label">S.T.A.R.K.</span>
               </div>
               <div className="settings-row-desc">{t("内置提供商")}</div>
               {store.activeProviderId === "builtin-xai" && builtinModels.length > 0 && (
@@ -567,7 +567,7 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
                 {store.activeProviderId !== "builtin-xai" && (
                   <button
                     className="menu-item"
-                    onClick={() => handleSetActive("builtin-xai", "S.T.A.R.K. / xAI")}
+                    onClick={() => handleSetActive("builtin-xai", "S.T.A.R.K.")}
                   >
                     <span className="menu-item-left">
                       <CheckCircle2 size={14} />

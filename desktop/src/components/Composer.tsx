@@ -90,6 +90,7 @@ interface ComposerProps {
   skills: SkillItem[];
   voiceLang?: string;
   voiceConfig?: VoiceConfig;
+  voiceEnabled?: boolean;
   voiceToggleNonce?: number;
   smartPunctuation?: boolean;
   powertoolsEnabled?: boolean;
@@ -206,6 +207,7 @@ export const Composer: React.FC<ComposerProps> = ({
   skills,
   voiceLang = "zh-CN",
   voiceConfig,
+  voiceEnabled = true,
   voiceToggleNonce = 0,
   smartPunctuation = true,
   powertoolsEnabled = false,
@@ -475,6 +477,7 @@ export const Composer: React.FC<ComposerProps> = ({
   useEffect(() => {
     if (voiceToggleNonce === prevVoiceNonceRef.current) return;
     prevVoiceNonceRef.current = voiceToggleNonce;
+    if (!voiceEnabled) return;
     if (voiceActiveRef.current) {
       const txt = applyVoiceDictionary(voiceTranscriptRef.current.trim(), normalizedVoice.dictionary);
       stopVoiceCapture(true);
@@ -1339,14 +1342,16 @@ export const Composer: React.FC<ComposerProps> = ({
                 disabled={disabled}
               />
 
-              <button
-                className="icon-btn"
-                style={{ width: 28, height: 28 }}
-                onClick={startVoiceCapture}
-                title={t("语音输入")}
-              >
-                <Mic size={15} />
-              </button>
+              {voiceEnabled && (
+                <button
+                  className="icon-btn"
+                  style={{ width: 28, height: 28 }}
+                  onClick={startVoiceCapture}
+                  title={t("语音输入")}
+                >
+                  <Mic size={15} />
+                </button>
+              )}
 
               {isRunning ? (
                 <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>

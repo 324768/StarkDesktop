@@ -209,6 +209,107 @@ export interface DataControlsConfig {
   marketingAnalytics: boolean;
 }
 
+export type BaseStyleTone =
+  | "default"
+  | "professional"
+  | "friendly"
+  | "candid"
+  | "quirky"
+  | "efficient"
+  | "cynical";
+
+export type FrequencyLevel = "more" | "default" | "less";
+
+export interface SavedMemoryItem {
+  id: string;
+  content: string;
+  category?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MemoryTopicItem {
+  id: string;
+  scope: "global" | "workspace" | string;
+  workspace: string;
+  title: string;
+  filePath: string;
+  snippet: string;
+  fullContent: string;
+  bytes: number;
+  updatedAt: number;
+}
+
+export interface MemorySummaryPayload {
+  profileFacts: Array<{ label: string; value: string }>;
+  savedMemories: SavedMemoryItem[];
+  topics: MemoryTopicItem[];
+  localStats: {
+    topicCount: number;
+    totalBytes: number;
+    totalFiles: number;
+  };
+  hasAny: boolean;
+  refreshedAt: number;
+}
+
+export interface ReferencePhotoItem {
+  id: string;
+  kind: "portrait" | "fullbody";
+  name: string;
+  fileName: string;
+  createdAt: number;
+}
+
+export interface ReferencePhotoPreview extends ReferencePhotoItem {
+  filePath: string;
+  dataUrl: string;
+}
+
+export interface ReferencePhotosPayload {
+  portrait: ReferencePhotoPreview | null;
+  fullbody: ReferencePhotoPreview | null;
+}
+
+export interface AgentsMdPayload {
+  ok: boolean;
+  path: string;
+  exists: boolean;
+  content: string;
+  updatedAt: number | null;
+  projectAgentsPath?: string | null;
+  projectAgentsExists?: boolean;
+  error?: string;
+}
+
+export interface PersonalizationConfig {
+  memoryEnabled: boolean;
+  localMemoryHost: string;
+  localMemoryEnabled: boolean;
+  localMemoryFromToolChats: boolean;
+  referenceWritingStyle: boolean;
+  referencePhoto: ReferencePhotoItem | null;
+  fullBodyReferencePhoto: ReferencePhotoItem | null;
+  baseStyle: BaseStyleTone;
+  warmth: FrequencyLevel;
+  enthusiasm: FrequencyLevel;
+  emojis: FrequencyLevel;
+  visualResponses: FrequencyLevel;
+  headersAndLists: FrequencyLevel;
+  chatInstructions: string;
+  nickname: string;
+  occupation: string;
+  moreAboutYou: string;
+  workspaceInstructions: string;
+  quickAnswers: boolean;
+  personalizedSuggestions: boolean;
+  referenceRecordingHistory: boolean;
+  webSearch: boolean;
+  starkVoiceEnabled: boolean;
+  workspaceFilesSearch: boolean;
+  connectorSearch: boolean;
+}
+
 export interface ShareLinkItem {
   id: string;
   title: string;
@@ -659,6 +760,7 @@ export interface DesktopState {
   execMode: ExecMode;
   followUpMode?: FollowUpMode;
   customInstructions: string;
+  personalization?: PersonalizationConfig;
   notificationsEnabled: boolean;
   notifications?: NotificationConfig;
   companion?: CompanionConfig;
@@ -1068,10 +1170,121 @@ export interface SideTab {
   filePath?: string;
   url?: string;
   favicon?: string;
+  initialCommand?: string;
   initialQuote?: string;
   quoteNonce?: number;
   sideChatId?: string;
   parentThreadKey?: string;
+}
+
+export interface ConnectionsServerInfo {
+  running: boolean;
+  port: number;
+  customPublicUrl: string;
+  autoStart: boolean;
+  hostName: string;
+  lanAddresses: Array<{ iface: string; address: string }>;
+  lanUrl: string;
+  tailscaleUrl: string | null;
+  tunnelUrl: string | null;
+  tunnelProvider?: "cloudflare" | "localhost.run" | null;
+  tunnelStatus: "stopped" | "installing" | "starting" | "running" | "error";
+  tunnelError: string | null;
+  cloudflaredAvailable: boolean;
+  preferredUrl: string;
+}
+
+export interface PairedRemoteDevice {
+  id: string;
+  name: string;
+  kind: "mobile" | "tablet" | "desktop" | string;
+  osLabel: string;
+  browser?: string;
+  ip: string;
+  pairedAt: number;
+  lastSeenAt: number;
+  online: boolean;
+  permissions: {
+    canChat: boolean;
+    canApprove: boolean;
+    canRunShell: boolean;
+  };
+}
+
+export interface ControlledPeerDevice {
+  id: string;
+  name: string;
+  url: string;
+  token?: string;
+  hasToken?: boolean;
+  platform?: string;
+  online?: boolean;
+  latencyMs?: number | null;
+  activeCwd?: string;
+  sessionCount?: number;
+  addedAt: number;
+  lastCheckedAt?: number;
+  lastError?: string;
+}
+
+export interface SshHostItem {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  identityFile?: string;
+  remotePath?: string;
+  proxyJump?: string;
+  sshCommand?: string;
+  lastStatus?: "ok" | "error";
+  lastError?: string;
+  latencyMs?: number;
+  remoteHost?: string;
+  remoteOs?: string;
+  remotePwd?: string;
+  detectedTools?: string[];
+  createdAt: number;
+  updatedAt?: number;
+  lastCheckedAt?: number;
+}
+
+export interface DiscoveredSshHost {
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  identityFile?: string;
+  proxyJump?: string;
+}
+
+export interface ConnectionsStatePayload {
+  server: ConnectionsServerInfo;
+  pairedDevices: PairedRemoteDevice[];
+  controlledDevices: ControlledPeerDevice[];
+  sshHosts: SshHostItem[];
+  discoveredSshHosts?: DiscoveredSshHost[];
+  sshKeys: Array<{ name: string; path: string }>;
+  sshConfigCount: number;
+}
+
+export interface PairingSessionPayload {
+  ok: boolean;
+  code: string;
+  pin: string;
+  expiresAt: number;
+  baseUrl: string;
+  pairUrl: string;
+  qrSvg: string;
+  urls: {
+    port: number;
+    hostName: string;
+    lanUrl: string;
+    tailscaleUrl: string | null;
+    tunnelUrl: string | null;
+    customUrl: string | null;
+    preferredUrl: string;
+  };
 }
 
 export interface BrowserLogEntry {
@@ -1474,6 +1687,10 @@ declare global {
       getSessionUsage: (sessionId: string) => Promise<any>;
       newSession: (opts: { cwd: string; approvalMode?: ApprovalMode; rules?: string }) => Promise<any>;
       loadSession: (opts: { sessionId: string; cwd: string }) => Promise<any>;
+      readSessionHistory: (
+        sessionId: string,
+        cwd?: string
+      ) => Promise<ChatMessage[]>;
       sendPrompt: (opts: { sessionId: string; text: string }) => Promise<any>;
       cancelSession: (sessionId: string) => Promise<{ ok: boolean }>;
       setConfigOption: (opts: { sessionId: string; configId: string; value: any }) => Promise<any>;
@@ -1612,6 +1829,107 @@ declare global {
       dataDeleteShare: (id: string) => Promise<{ ok: boolean; shares: ShareLinkItem[] }>;
       dataResetWork: () => Promise<{ ok: boolean; error?: string }>;
 
+      personalizationGetMemorySummary: () => Promise<MemorySummaryPayload>;
+      personalizationListSavedMemories: () => Promise<SavedMemoryItem[]>;
+      personalizationSaveMemory: (input: {
+        id?: string;
+        content: string;
+        category?: string;
+      }) => Promise<{ ok: boolean; item?: SavedMemoryItem; items?: SavedMemoryItem[]; error?: string }>;
+      personalizationDeleteMemory: (
+        id: string
+      ) => Promise<{ ok: boolean; items: SavedMemoryItem[] }>;
+      personalizationClearSavedMemories: () => Promise<{ ok: boolean; items: SavedMemoryItem[] }>;
+      personalizationDeleteMemoryTopic: (
+        filePath: string
+      ) => Promise<{ ok: boolean; summary?: MemorySummaryPayload; error?: string }>;
+      personalizationDeleteLocalMemories: () => Promise<{
+        ok: boolean;
+        deletedFiles: number;
+        freedBytes: number;
+        summary?: MemorySummaryPayload;
+      }>;
+      personalizationSyncLocalMemory: (
+        enabled: boolean
+      ) => Promise<{ ok: boolean; path?: string; enabled?: boolean; state?: DesktopState; error?: string }>;
+      personalizationListPhotos: () => Promise<ReferencePhotosPayload>;
+      personalizationPickPhoto: (
+        kind: "portrait" | "fullbody"
+      ) => Promise<{
+        ok: boolean;
+        canceled?: boolean;
+        photo?: ReferencePhotoPreview | null;
+        photos?: ReferencePhotosPayload;
+        state?: DesktopState;
+        error?: string;
+      }>;
+      personalizationDeletePhoto: (
+        kind: "portrait" | "fullbody"
+      ) => Promise<{
+        ok: boolean;
+        photos?: ReferencePhotosPayload;
+        state?: DesktopState;
+      }>;
+      personalizationReadAgentsMd: (projectCwd?: string) => Promise<AgentsMdPayload>;
+      personalizationWriteAgentsMd: (content: string) => Promise<AgentsMdPayload>;
+
+      connectionsGetState: () => Promise<ConnectionsStatePayload>;
+      connectionsStartServer: (port?: number) => Promise<{ ok: boolean; preferredUrl?: string; error?: string }>;
+      connectionsStopServer: () => Promise<{ ok: boolean }>;
+      connectionsCreatePairing: (
+        accessMode?: "auto" | "lan" | "tailscale" | "tunnel" | "custom"
+      ) => Promise<PairingSessionPayload>;
+      connectionsUpdateServerConfig: (patch: {
+        port?: number;
+        customPublicUrl?: string;
+        autoStart?: boolean;
+      }) => Promise<{ ok: boolean; state: ConnectionsStatePayload }>;
+      connectionsStartTunnel: () => Promise<{ ok: boolean; url?: string; error?: string }>;
+      connectionsStopTunnel: () => Promise<{ ok: boolean }>;
+      connectionsUpdatePairedDevice: (
+        id: string,
+        patch: {
+          name?: string;
+          permissions?: Partial<PairedRemoteDevice["permissions"]>;
+        }
+      ) => Promise<{ ok: boolean; state: ConnectionsStatePayload }>;
+      connectionsRevokePairedDevice: (
+        id: string
+      ) => Promise<{ ok: boolean; state: ConnectionsStatePayload }>;
+      connectionsAddControlledDevice: (input: {
+        url: string;
+        code?: string;
+        pin?: string;
+        token?: string;
+        name?: string;
+      }) => Promise<{ ok: boolean; device?: ControlledPeerDevice; state?: ConnectionsStatePayload; error?: string }>;
+      connectionsProbeControlledDevice: (
+        id: string
+      ) => Promise<{ ok: boolean; device?: ControlledPeerDevice; statusData?: any; state?: ConnectionsStatePayload; error?: string }>;
+      connectionsExecControlledShell: (
+        id: string,
+        command: string
+      ) => Promise<{ ok: boolean; stdout?: string; stderr?: string; code?: number; error?: string }>;
+      connectionsRemoveControlledDevice: (
+        id: string
+      ) => Promise<{ ok: boolean; state: ConnectionsStatePayload }>;
+      connectionsSshSave: (
+        input: Partial<SshHostItem> & { host: string; syncToSshConfig?: boolean }
+      ) => Promise<{ ok: boolean; host?: SshHostItem; state?: ConnectionsStatePayload; error?: string }>;
+      connectionsSshDelete: (
+        id: string
+      ) => Promise<{ ok: boolean; state: ConnectionsStatePayload }>;
+      connectionsSshTest: (
+        id: string
+      ) => Promise<{ ok: boolean; latencyMs?: number; host?: SshHostItem; state?: ConnectionsStatePayload; error?: string }>;
+      connectionsSshExec: (
+        id: string,
+        command: string,
+        remoteCwd?: string
+      ) => Promise<{ ok: boolean; code?: number; latencyMs?: number; stdout?: string; stderr?: string; error?: string }>;
+      connectionsSshImportConfig: () => Promise<{ ok: boolean; imported: number; state?: ConnectionsStatePayload; error?: string }>;
+      connectionsSshPickKey: () => Promise<string | null>;
+
       companionList: () => Promise<CompanionListPayload>;
       companionImportFolder: () => Promise<{ ok: boolean; canceled?: boolean; companionId?: string; error?: string } & Partial<CompanionListPayload>>;
       companionCreateCustom: (input: {
@@ -1691,6 +2009,20 @@ declare global {
       onSkydiveConfigUpdated: (cb: (cfg: Partial<SkydiveConfig>) => void) => () => void;
       onSkydiveUpdateProgress: (cb: (prog: { stage: string; message: string }) => void) => () => void;
       onSkydiveTaskEvent: (cb: (ev: { type: "log" | "step" | "say" | "confirm" | "cursor-state" | "exit"; state?: string; status?: string; step?: string; stream?: string; line?: string; text?: string; prompt?: string; code?: number; error?: string; errorKind?: string; reply?: string; summary?: string }) => void) => () => void;
+      onConnectionsUpdated: (cb: (state: ConnectionsStatePayload) => void) => () => void;
+      onRemoteChatEvent: (
+        cb: (ev: {
+          type: "session_created" | "user_message" | "turn_done";
+          sessionId: string;
+          cwd?: string;
+          title?: string;
+          modelId?: string;
+          text?: string;
+          attachments?: string[];
+          timestamp?: number;
+          updatedAt?: string;
+        }) => void
+      ) => () => void;
     };
   }
 }

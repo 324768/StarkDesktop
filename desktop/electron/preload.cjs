@@ -113,6 +113,7 @@ contextBridge.exposeInMainWorld("stark", {
   getSessionUsage: (sessionId) => ipcRenderer.invoke("acp:session-usage", sessionId),
   newSession: (opts) => ipcRenderer.invoke("acp:new-session", opts),
   loadSession: (opts) => ipcRenderer.invoke("acp:load-session", opts),
+  readSessionHistory: (sessionId, cwd) => ipcRenderer.invoke("acp:read-session-history", sessionId, cwd),
   sendPrompt: (opts) => ipcRenderer.invoke("acp:send-prompt", opts),
   cancelSession: (sessionId) => ipcRenderer.invoke("acp:cancel-session", sessionId),
   setConfigOption: (opts) => ipcRenderer.invoke("acp:set-config-option", opts),
@@ -194,6 +195,55 @@ contextBridge.exposeInMainWorld("stark", {
   dataListShares: () => ipcRenderer.invoke("data:list-shares"),
   dataDeleteShare: (id) => ipcRenderer.invoke("data:delete-share", id),
   dataResetWork: () => ipcRenderer.invoke("data:reset-work"),
+
+  // Personalization (Memory Summary, Saved Memories, Reference Photos, Global AGENTS.md)
+  personalizationGetMemorySummary: () => ipcRenderer.invoke("personalization:memory-summary"),
+  personalizationListSavedMemories: () => ipcRenderer.invoke("personalization:saved-memories-list"),
+  personalizationSaveMemory: (input) => ipcRenderer.invoke("personalization:saved-memories-save", input),
+  personalizationDeleteMemory: (id) => ipcRenderer.invoke("personalization:saved-memories-delete", id),
+  personalizationClearSavedMemories: () => ipcRenderer.invoke("personalization:saved-memories-clear"),
+  personalizationDeleteMemoryTopic: (filePath) =>
+    ipcRenderer.invoke("personalization:delete-memory-topic", filePath),
+  personalizationDeleteLocalMemories: () => ipcRenderer.invoke("personalization:delete-local-memories"),
+  personalizationSyncLocalMemory: (enabled) =>
+    ipcRenderer.invoke("personalization:sync-local-memory", enabled),
+  personalizationListPhotos: () => ipcRenderer.invoke("personalization:list-photos"),
+  personalizationPickPhoto: (kind) => ipcRenderer.invoke("personalization:pick-photo", kind),
+  personalizationDeletePhoto: (kind) => ipcRenderer.invoke("personalization:delete-photo", kind),
+  personalizationReadAgentsMd: (projectCwd) =>
+    ipcRenderer.invoke("personalization:read-agents-md", projectCwd),
+  personalizationWriteAgentsMd: (content) =>
+    ipcRenderer.invoke("personalization:write-agents-md", content),
+
+  // Connections (Control This Mac Mobile PWA + QR, Control Other Devices, SSH)
+  connectionsGetState: () => ipcRenderer.invoke("connections:get-state"),
+  connectionsStartServer: (port) => ipcRenderer.invoke("connections:start-server", port),
+  connectionsStopServer: () => ipcRenderer.invoke("connections:stop-server"),
+  connectionsCreatePairing: (accessMode) =>
+    ipcRenderer.invoke("connections:create-pairing", accessMode),
+  connectionsUpdateServerConfig: (patch) =>
+    ipcRenderer.invoke("connections:update-server-config", patch),
+  connectionsStartTunnel: () => ipcRenderer.invoke("connections:start-tunnel"),
+  connectionsStopTunnel: () => ipcRenderer.invoke("connections:stop-tunnel"),
+  connectionsUpdatePairedDevice: (id, patch) =>
+    ipcRenderer.invoke("connections:update-paired-device", id, patch),
+  connectionsRevokePairedDevice: (id) =>
+    ipcRenderer.invoke("connections:revoke-paired-device", id),
+  connectionsAddControlledDevice: (input) =>
+    ipcRenderer.invoke("connections:add-controlled-device", input),
+  connectionsProbeControlledDevice: (id) =>
+    ipcRenderer.invoke("connections:probe-controlled-device", id),
+  connectionsExecControlledShell: (id, command) =>
+    ipcRenderer.invoke("connections:exec-controlled-shell", id, command),
+  connectionsRemoveControlledDevice: (id) =>
+    ipcRenderer.invoke("connections:remove-controlled-device", id),
+  connectionsSshSave: (input) => ipcRenderer.invoke("connections:ssh-save", input),
+  connectionsSshDelete: (id) => ipcRenderer.invoke("connections:ssh-delete", id),
+  connectionsSshTest: (id) => ipcRenderer.invoke("connections:ssh-test", id),
+  connectionsSshExec: (id, command, remoteCwd) =>
+    ipcRenderer.invoke("connections:ssh-exec", id, command, remoteCwd),
+  connectionsSshImportConfig: () => ipcRenderer.invoke("connections:ssh-import-config"),
+  connectionsSshPickKey: () => ipcRenderer.invoke("connections:ssh-pick-key"),
 
   // Mini Interface & Companions (Codex Pet v1/v2)
   companionList: () => ipcRenderer.invoke("companion:list"),
@@ -332,5 +382,15 @@ contextBridge.exposeInMainWorld("stark", {
     const handler = (_, payload) => cb(payload);
     ipcRenderer.on("skydive:task-event", handler);
     return () => ipcRenderer.removeListener("skydive:task-event", handler);
+  },
+  onConnectionsUpdated: (cb) => {
+    const handler = (_, payload) => cb(payload);
+    ipcRenderer.on("connections:updated", handler);
+    return () => ipcRenderer.removeListener("connections:updated", handler);
+  },
+  onRemoteChatEvent: (cb) => {
+    const handler = (_, payload) => cb(payload);
+    ipcRenderer.on("connections:remote-chat-event", handler);
+    return () => ipcRenderer.removeListener("connections:remote-chat-event", handler);
   },
 });

@@ -41,16 +41,31 @@ function baseName(p: string): string {
   return idx >= 0 ? clean.slice(idx + 1) : clean;
 }
 
-const EmbeddedTerminal: React.FC<{ tabId: string; cwd: string }> = ({ tabId, cwd }) => {
+const EmbeddedTerminal: React.FC<{ tabId: string; cwd: string; initialCommand?: string }> = ({
+  tabId,
+  cwd,
+  initialCommand,
+}) => {
   const [output, setOutput] = useState("");
   const [input, setInput] = useState("");
   const [hist, setHist] = useState<string[]>([]);
   const [histIdx, setHistIdx] = useState(-1);
   const outRef = useRef<HTMLDivElement>(null);
+  const sentInitialRef = useRef(false);
 
   const boot = () => {
-    setOutput(`S.T.A.R.K. 终端 · ${cwd}\n`);
+    setOutput(
+      initialCommand
+        ? `S.T.A.R.K. 远程终端 · ${initialCommand}\n`
+        : `S.T.A.R.K. 终端 · ${cwd}\n`
+    );
     window.stark.terminalCreate(tabId, cwd);
+    if (initialCommand && !sentInitialRef.current) {
+      sentInitialRef.current = true;
+      setTimeout(() => {
+        window.stark.terminalWrite(tabId, `${initialCommand}\n`);
+      }, 320);
+    }
   };
 
   useEffect(() => {
@@ -695,7 +710,13 @@ export const SideWorkspace: React.FC<SideWorkspaceProps> = ({
         );
       })()}
 
-      {activeTab?.kind === "terminal" && <EmbeddedTerminal tabId={activeTab.id} cwd={activeCwd} />}
+      {activeTab?.kind === "terminal" && (
+        <EmbeddedTerminal
+          tabId={activeTab.id}
+          cwd={activeCwd}
+          initialCommand={activeTab.initialCommand}
+        />
+      )}
 
       {activeTab?.kind === "files" && (
         <FileExplorerView

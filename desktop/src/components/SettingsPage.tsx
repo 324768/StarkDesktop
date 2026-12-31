@@ -64,6 +64,7 @@ import { NotificationSettingsSection } from "./NotificationSettingsSection";
 import { CompanionSettingsSection } from "./CompanionSettingsSection";
 import { CompanionEggIcon } from "./CompanionSprite";
 import { ConfigSettingsSection } from "./ConfigSettingsSection";
+import { PersonalizationSettingsSection } from "./PersonalizationSettingsSection";
 import { DataControlsSection } from "./DataControlsSection";
 import { BrowserSettingsSection } from "./BrowserSettingsSection";
 import { DeviceStorageSection } from "./DeviceStorageSection";
@@ -77,6 +78,7 @@ import { GitSettingsSection } from "./GitSettingsSection";
 import { WorktreesSettingsSection } from "./WorktreesSettingsSection";
 import { ProfileAvatar } from "./ProfileAvatar";
 import { ProvidersSection } from "./ProvidersSection";
+import { ConnectionsSettingsSection } from "./ConnectionsSettingsSection";
 import { UsageBillingSection } from "./UsageBillingSection";
 import { renderPluginGlyph } from "./PluginsMarketplaceView";
 import { LanguagePicker } from "./LanguagePicker";
@@ -130,6 +132,8 @@ interface SettingsPageProps {
   onRemoveWorktree: (wtPath: string) => void;
   onRefreshWorktrees?: () => Promise<void> | void;
   onAddProject?: () => Promise<void> | void;
+  onOpenSshTerminal?: (host: import("../types").SshHostItem) => void;
+  onOpenRemoteUrl?: (url: string, title: string) => void;
   onShowToast?: (msg: string) => void;
 }
 
@@ -173,6 +177,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onRemoveWorktree,
   onRefreshWorktrees,
   onAddProject,
+  onOpenSshTerminal,
+  onOpenRemoteUrl,
   onShowToast,
 }) => {
   const { t } = useI18n();
@@ -186,10 +192,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [pluginMgrQuery, setPluginMgrQuery] = useState("");
   const activeLogoSeries: LogoSeries = desktopState.logoSeries || "si";
   const [newWtName, setNewWtName] = useState("");
+  const [persSubViewActive, setPersSubViewActive] = useState(false);
 
   useEffect(() => {
     if (initialSection) setSection(initialSection);
   }, [initialSection]);
+
+  useEffect(() => {
+    if (section !== "personalization") setPersSubViewActive(false);
+  }, [section]);
 
   useEffect(() => {
     if (section === "config" || section === "hooks") {
@@ -258,6 +269,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       items: [
         { id: "hooks", label: t("钩子"), icon: <Webhook size={15} /> },
         { id: "providers", label: t("模型提供商"), icon: <Cpu size={15} /> },
+        { id: "connections", label: t("连接"), icon: <Globe size={15} /> },
         { id: "review", label: t("代码审查"), icon: <GitPullRequestDraft size={15} /> },
         { id: "git", label: "Git", icon: <GitBranch size={15} /> },
         { id: "worktrees", label: "Worktrees", icon: <GitFork size={15} /> },
@@ -336,9 +348,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       </aside>
 
       {/* Right Full-Height Content Canvas */}
-      <main className="settings-content">
+      <main
+        className={`settings-content ${
+          section === "personalization" && persSubViewActive ? "is-subview" : ""
+        }`}
+      >
         <div className="settings-content-dragbar" aria-hidden="true" />
-        <div className="settings-inner">
+        <div
+          className={`settings-inner ${
+            section === "personalization" && persSubViewActive ? "is-subview" : ""
+          }`}
+        >
           {/* 账户 (Screenshot 13 exact clean row layout, 100% REAL auth data) */}
           {section === "account" && (
             <>
@@ -622,20 +642,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </>
           )}
 
-          {/* 个性化 */}
+          {/* 个性化 (Codex 1:1 完整 UI 与功能) */}
           {section === "personalization" && (
-            <>
-              <h1 className="settings-page-title">{t("个性化")}</h1>
-              <p className="settings-page-subtitle">{t("为新会话附加全局系统规则（通过 ACP `_meta.rules` 传递给引擎）")}</p>
-              <textarea
-                className="text-input"
-                rows={8}
-                style={{ width: "100%", resize: "vertical", lineHeight: 1.55 }}
-                placeholder={t("例如：请默认使用中文回复；修改代码后自动运行对应的单测...")}
-                value={desktopState.customInstructions || ""}
-                onChange={(e) => onUpdateState({ customInstructions: e.target.value })}
-              />
-            </>
+            <PersonalizationSettingsSection
+              desktopState={desktopState}
+              activeCwd={activeCwd}
+              onUpdateState={onUpdateState}
+              onSubViewChange={setPersSubViewActive}
+              onShowToast={onShowToast}
+            />
           )}
 
           {/* 钩子 (Codex 1:1 生命周期钩子管理) */}
@@ -972,6 +987,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               backendStatus={backendStatus}
               onModelsUpdated={onModelsUpdated}
               onSelectModelAndBack={onSelectModelAndBack}
+            />
+          )}
+
+          {/* 连接 (Codex 1:1 控制这台 Mac / 控制其他设备 / SSH) */}
+          {section === "connections" && (
+            <ConnectionsSettingsSection
+              onOpenSshTerminal={(host) => onOpenSshTerminal?.(host)}
+              onOpenRemoteUrl={(url, title) => onOpenRemoteUrl?.(url, title)}
+              onShowToast={onShowToast}
             />
           )}
 

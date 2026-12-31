@@ -951,6 +951,7 @@ const AssistantTurn: React.FC<{
   showThinkingOrb?: boolean;
   voiceLang?: string;
   voiceId?: string;
+  voiceEnabled?: boolean;
   onAskInSideChat?: (quoteText: string) => void;
   onRegenerate?: () => void;
   onViewAllChanges?: () => void;
@@ -965,6 +966,7 @@ const AssistantTurn: React.FC<{
   showThinkingOrb = false,
   voiceLang = "zh-CN",
   voiceId = "Juniper",
+  voiceEnabled = true,
   onAskInSideChat,
   onRegenerate,
   onViewAllChanges,
@@ -1336,7 +1338,7 @@ const AssistantTurn: React.FC<{
                           <span className="codex-timeline-row-icon">
                             <Brain size={13.5} strokeWidth={1.65} />
                           </span>
-                          <span className="codex-timeline-row-label">{t("原始思维链")}</span>
+                          <span className="codex-timeline-row-label">{t("深度思考")}</span>
                           <span className="codex-row-chevron">
                             {rawThoughtOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                           </span>
@@ -1516,18 +1518,20 @@ const AssistantTurn: React.FC<{
                 )}
               </div>
 
-              <button
-                type="button"
-                className={`codex-reply-action-btn ${speaking ? "active" : ""}`}
-                onClick={handleToggleSpeak}
-                title={speaking ? t("停止朗读") : t("朗读回复")}
-              >
-                {speaking ? (
-                  <Square size={12.5} fill="currentColor" />
-                ) : (
-                  <Volume2 size={15.5} strokeWidth={1.6} />
-                )}
-              </button>
+              {voiceEnabled && (
+                <button
+                  type="button"
+                  className={`codex-reply-action-btn ${speaking ? "active" : ""}`}
+                  onClick={handleToggleSpeak}
+                  title={speaking ? t("停止朗读") : t("朗读回复")}
+                >
+                  {speaking ? (
+                    <Square size={12.5} fill="currentColor" />
+                  ) : (
+                    <Volume2 size={15.5} strokeWidth={1.6} />
+                  )}
+                </button>
+              )}
 
               <div style={{ position: "relative" }} ref={moreRef}>
                 <button
@@ -1641,6 +1645,7 @@ export const MessageStream: React.FC<{
   onShowToast?: (msg: string) => void;
   voiceLang?: string;
   voiceId?: string;
+  voiceEnabled?: boolean;
 }> = ({
   messages,
   activeCwd,
@@ -1660,6 +1665,7 @@ export const MessageStream: React.FC<{
   onShowToast,
   voiceLang = "zh-CN",
   voiceId = "Juniper",
+  voiceEnabled = true,
 }) => {
   const { t, resolvedLang } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -2227,6 +2233,7 @@ export const MessageStream: React.FC<{
                   showThinkingOrb={showThinkingOrb}
                   voiceLang={voiceLang}
                   voiceId={voiceId}
+                  voiceEnabled={voiceEnabled}
                   onAskInSideChat={onAskInSideChat}
                   onRegenerate={
                     onRegenerateMessage && !isRunning

@@ -24,7 +24,7 @@ pub const SSH_WRAP_ONE_OFF: &str = "grok wrap ssh <host>";
 const MANAGED_NAMESPACE: &str = "grok doctor";
 const SSH_WRAP_ALIAS_POSIX: &str = "alias ssh='grok wrap ssh'";
 const SSH_WRAP_ALIAS_FISH: &str = "alias ssh 'grok wrap ssh'";
-const TMUX_SCANNER_CAVEAT: &str = "Grok checks this file for direct global assignments of this option. Review sourced files, conditionals, plugins, and generated tmux setup yourself.";
+const TMUX_SCANNER_CAVEAT: &str = "S.T.A.R.K. checks this file for direct global assignments of this option. Review sourced files, conditionals, plugins, and generated tmux setup yourself.";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AutomaticRemediation {
