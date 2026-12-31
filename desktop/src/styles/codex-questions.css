@@ -1,0 +1,65 @@
+.permission-banner.codex-questions {
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.codex-questions .permission-header {
+  color: var(--text-secondary);
+}
+
+.codex-questions-list {
+  max-height: min(36vh, 360px);
+  overflow: auto;
+  margin-bottom: 10px;
+  user-select: text;
+}
+
+.codex-questions fieldset {
+  border: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0 2px 2px;
+}
+
+.codex-questions fieldset + fieldset {
+  margin-top: 14px;
+}
+
+.codex-questions legend {
+  font-weight: 600;
+  margin-bottom: 5px;
+  padding: 0;
+}
+
+.codex-questions small {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+  display: block;
+}
+
+.codex-questions label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px;
+  cursor: pointer;
+  border-radius: 8px;
+}
+
+.codex-questions label:hover,
+.codex-questions label:has(:checked) {
+  background: var(--pill-track-hover);
+}
+
+.codex-questions input[type=radio] {
+  accent-color: var(--accent-blue);
+  flex-shrink: 0;
+}
+
+.codex-questions .text-input {
+  width: 100%;
+  margin-top: 4px;
+}

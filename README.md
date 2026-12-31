@@ -24,7 +24,7 @@ This repository contains the Rust agent runtime (`xai-grok-pager` / ACP backend)
 
 ## S.T.A.R.K. Desktop
 
-**S.T.A.R.K. Desktop** (`desktop/`) provides the native macOS desktop GUI backed directly by the local Rust ACP agent runtime, featuring **3 primary work modes** (top-left mode switcher):
+**S.T.A.R.K. Desktop** (`desktop/`) provides the native macOS desktop GUI with Grok Build and Codex CLI as local chat engines. The top-left switcher controls **3 primary work modes**.
 
 - **S.T.A.R.K.** — Build, debug, and ship (`构建、调试和发布`): full engineering workspace with project sidebar, interleaved timeline, diff viewer, built-in Chromium browser, side chat, overview card, Git/Worktree, and plugins/MCP.
 - **J.A.R.V.I.S.** — Minimalist cursor dialogue (`极简光标对话`): clean sidebar-free cursor dialogue mode with isolated chat history.
@@ -34,8 +34,27 @@ Companion desktop features include **Freedive** (voice/text desktop computer-use
 
 ```sh
 cargo build -p xai-grok-pager-bin
-cd desktop && npm run build && ./node_modules/.bin/electron .
+cd desktop && npm ci && npm start
 ```
+
+### Choosing a chat engine
+
+Open the **Grok Build** / **Codex CLI** menu next to the plus button in the main composer. The desktop remembers the selection for new chats. Switching from an existing thread opens a new draft in the same project. Reopening the original thread restores its engine. Both processes can run at once. Use separate worktrees if they will edit the same files.
+
+- **Grok Build** uses the existing ACP bridge and model provider settings. Existing conversations, side chats, team bots and mobile sessions continue to use this backend.
+- **Codex CLI** uses a local `codex app-server` process over stdio. It reads its own login, models and settings from the CLI environment (`CODEX_HOME`, normally `~/.codex`). For a first login, run `npm --prefix desktop run codex:login` from the repository root and refresh the engine. Codex uses workspace-write with on-request approvals, independent of the Grok approval mode.
+- Only Codex threads created by this desktop are listed. Their IDs, working directories and model selections are indexed in `~/.stark/codex-sessions.json`. Codex stores the transcripts. Removing a Codex thread archives it in Codex. Message rewind is currently available on Grok Build only.
+
+The desktop checks `STARK_CODEX_BIN`, then a release or debug build under `engines/codex/codex-rs/target`, then the project-local optional npm package, then a CLI on `PATH`. The matching official npm package and source are pinned to 0.175.0. The Grok binary override remains `STARK_BACKEND_BIN`.
+
+To work on the Codex runtime itself, initialize its separate Rust workspace and build the CLI and code-mode host. Restart the desktop after compiling.
+
+```sh
+git submodule update --init --depth 1 -- engines/codex
+npm --prefix desktop run build:codex
+```
+
+Run `npm --prefix desktop run test:engines` for protocol and routing tests. With both CLIs available and `playwright-core` installed or supplied via `STARK_PLAYWRIGHT_CORE`, run `npm --prefix desktop run build && node desktop/test/dual-engine-electron.smoke.cjs`. The smoke test launches Electron with a temporary profile and serves both model APIs on loopback.
 
 ## Building from source
 
@@ -81,6 +100,7 @@ MCP servers, skills, plugins, hooks, headless mode, sandboxing, and more.
 | Path | Contents |
 |------|----------|
 | `desktop/` | **S.T.A.R.K. Desktop** native GUI application (Electron + React + TypeScript) |
+| `engines/codex/` | [OpenAI Codex](https://github.com/openai/codex) source submodule, pinned to `rust-v0.175.0` |
 | `crates/codegen/xai-grok-pager-bin` | Composition-root package; builds the `xai-grok-pager` backend binary |
 | `crates/codegen/xai-grok-pager` | The TUI: scrollback, prompt, modals, rendering |
 | `crates/codegen/xai-grok-shell` | Agent runtime + leader/stdio/headless entry points |

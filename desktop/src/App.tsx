@@ -58,6 +58,7 @@ import { baseName, normPath } from "./projectPath";
 import { desktopModifier, nativeNewWindowShortcut } from "./desktopShortcuts";
 import { QuickSwitch } from "./components/QuickSwitch";
 import { useWorkspaceDraft } from "./useWorkspaceDraft";
+import { sessionEngine, useChatEngine } from "./useChatEngine";
 import {
   AgentsView,
   AutomationsView,
@@ -248,7 +249,24 @@ export const App: React.FC = () => {
   fridayTypingRef.current = fridayTyping;
   const [fridayStopNonce, setFridayStopNonce] = useState(0);
   const [voiceToggleNonce, setVoiceToggleNonce] = useState(0);
-  const [pendingPermission, setPendingPermission] = useState<PermissionRequest | null>(null);
+  const [permissions, setPermissions] = useState<PermissionRequest[]>([]);
+  const pendingPermission = permissions.find((req) => appMode === "bot"
+    ? req.botSession : req.sessionId && req.sessionId === activeSessionId) || permissions[0];
+  const permissionSource = pendingPermission?.sessionId && (
+    desktopState.threadTitles[pendingPermission.sessionId] ||
+    threads.find((t) => t.sessionId === pendingPermission.sessionId)?.title || pendingPermission.sessionId
+  );
+  const removePermission = useCallback(({ rpcId }: { rpcId: number }) => {
+    setPermissions((prev) => prev.filter((req) => req.rpcId !== rpcId));
+  }, []);
+  const respondPermission = async (rpcId: number, optionId?: string, cancelled?: boolean, answers?: Record<string, string[]>) => {
+    try {
+      await window.stark.respondPermission({ rpcId, optionId, cancelled, answers });
+      removePermission({ rpcId });
+    } catch {
+      showToast("回复未送达，请重试。");
+    }
+  };
 
   const [sessionStart, setSessionStart] = useState<"idle" | "starting" | "auth">("idle");
   const openAuthSettings = (section: "providers" | "account") => {
@@ -259,11 +277,16 @@ export const App: React.FC = () => {
   const composerTextRef = useRef(composerText);
   composerTextRef.current = composerText;
   const revising = useRef(new Set<string>());
-  const [models, setModels] = useState<ModelOption[]>([]);
-  const [selectedModel, setSelectedModel] = useState("");
-  const [reasoningEffort, setReasoningEffort] = useState("");
-  const modelsRef = useRef(models);
-  modelsRef.current = models;
+  const { engine, choose, grok, codex, info: codexInfo, statusError, retry } = useChatEngine(activeSessionId);
+  const isCodex = engine === "codex";
+  const picker = isCodex ? codex : grok;
+  const { models, selectedModel, setSelectedModel, reasoningEffort, setReasoningEffort } = picker;
+  const pickerRef = useRef(picker);
+  pickerRef.current = picker;
+  // Keep history loading scoped to each Codex thread, including retries after a failed resume.
+  const [historyRequests, setHistoryRequests] = useState<Record<string, string>>({});
+  const historyStatus = activeSessionId ? historyRequests[activeSessionId] : undefined;
+  const codexReady = !!codexInfo?.running && !statusError && historyStatus === undefined;
   const [subagentBoost, setSubagentBoost] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem("stark.subagentBoost") === "1";
@@ -509,24 +532,33 @@ export const App: React.FC = () => {
     document.documentElement.setAttribute("data-theme", eff);
   }, [desktopState.theme]);
 
-  // Keep selectedModel strictly aligned when the active provider switches
+  // Each engine owns its model menu. A Grok provider refresh must not select a Codex model.
   useEffect(() => {
     if (!models.length) return;
     if (!models.some((m) => m.modelId === selectedModel)) {
-      setSelectedModel(models[0].modelId);
-      setReasoningEffort(effortCatalog(models[0], "", false).defaultLevel?.id ?? "");
-      if (models[0].contextWindow) setContextTotalTokens(models[0].contextWindow);
+      const model = (isCodex && models.find((m) => m.modelId === codexInfo?.currentModelId)) || models[0];
+      picker.select(model);
+      if (model.contextWindow) setContextTotalTokens(model.contextWindow);
     }
-  }, [models, selectedModel]);
+  }, [models, selectedModel, codexInfo, isCodex]);
+
+  useEffect(() => {
+    if (!activeSessionId) {
+      const model = models.find((m) => m.modelId === selectedModel);
+      setContextTotalTokens(model?.contextWindow || 256000);
+      setContextUsedTokens(0);
+      setSessionUsage(null);
+    }
+  }, [activeSessionId, models, selectedModel]);
 
   const restoreSelection = useCallback((sid: string) => {
     if (sid !== activeSessionRef.current || pendingSelection(sid)) return;
     const saved = selectionFor(sid);
     if (!saved) return;
-    const model = modelsRef.current.find((m) => m.modelId === saved.modelId);
+    const target = pickerRef.current;
+    const model = target.models.find((m) => m.modelId === saved.modelId);
     if (!model) return;
-    setSelectedModel(model.modelId);
-    setReasoningEffort(effortCatalog(model, saved.effort, true).selected?.id ?? "");
+    target.select(model, saved.effort);
     if (model.contextWindow) setContextTotalTokens(model.contextWindow);
   }, []);
 
@@ -535,7 +567,7 @@ export const App: React.FC = () => {
     const task = pendingSelection(activeSessionId);
     if (task) task.then(() => restoreSelection(activeSessionId), () => restoreSelection(activeSessionId));
     else restoreSelection(activeSessionId);
-  }, [activeSessionId, restoreSelection]);
+  }, [activeSessionId, models, restoreSelection]);
 
   const updateState = useCallback(async (patch: Partial<DesktopState>) => {
     setDesktopState((prev) => ({ ...prev, ...patch }));
@@ -610,7 +642,7 @@ export const App: React.FC = () => {
     if (!cwd) return;
     const [sk, mcp, plg, ags, catalog] = await Promise.all([
       window.stark.listSkills(cwd),
-      window.stark.listMcp(sessionId || undefined),
+      window.stark.listMcp(sessionEngine(sessionId) === "grok" ? sessionId || undefined : undefined),
       window.stark.listPlugins(cwd),
       window.stark.listLocalAgents(),
       window.stark.getPluginCatalog(),
@@ -719,12 +751,8 @@ export const App: React.FC = () => {
       if (extBot) setExternalDsBot(extBot);
 
       if (cachedModels && cachedModels.length > 0) {
-        setModels(cachedModels);
-        setSelectedModel(cachedModels[0].modelId);
-        setReasoningEffort(effortCatalog(cachedModels[0], "", false).defaultLevel?.id ?? "");
-        if (cachedModels[0].contextWindow) {
-          setContextTotalTokens(cachedModels[0].contextWindow);
-        }
+        grok.setModels(cachedModels);
+        grok.select(cachedModels[0]);
       }
 
       const params = new URLSearchParams(window.location.search);
@@ -758,7 +786,8 @@ export const App: React.FC = () => {
 
   const refreshSessionTelemetry = useCallback(
     async (sid: string | null) => {
-      const activeM = models.find((m) => m.modelId === selectedModel) || models[0];
+      const current = pickerRef.current;
+      const activeM = current.models.find((m) => m.modelId === current.selectedModel) || current.models[0];
       const fallbackMax = activeM?.contextWindow || 256000;
       if (!sid) {
         setContextUsedTokens(0);
@@ -781,7 +810,7 @@ export const App: React.FC = () => {
       setContextTotalTokens(total);
       setContextUsedTokens(used);
     },
-    [models, selectedModel]
+    []
   );
 
   // ACP streaming updates
@@ -1078,10 +1107,11 @@ export const App: React.FC = () => {
       });
     });
 
+    const unsubResolved = window.stark.onPermissionResolved?.(removePermission);
     const unsubPerm = window.stark.onPermissionRequest((req) => {
       // Main has applied the originating session's mode. A bot may require
       // approval even when the workspace is in full-access mode.
-      setPendingPermission(req);
+      setPermissions((prev) => [...prev.filter((r) => r.rpcId !== req.rpcId), req]);
       const reqSid = req?.sessionId || activeSessionRef.current || undefined;
       const isFriday = Boolean(reqSid && fridaySessionIdsRef.current.has(reqSid));
       const permTitle =
@@ -1089,10 +1119,10 @@ export const App: React.FC = () => {
         (isFriday ? "J.A.R.V.I.S." : "S.T.A.R.K.");
       window.stark
         .notificationsNotify?.({
-          category: "permission",
+          category: req.questions?.length ? "question" : "permission",
           title: permTitle,
-          subtitle: "需要批准权限",
-          body: req?.toolCall?.title || "对话串需要你批准操作权限",
+          subtitle: req.questions?.length ? "等待你的回复" : "需要批准权限",
+          body: req.questions?.length ? "Codex CLI 有问题等待回复" : req?.toolCall?.title || "对话串需要你批准操作权限",
           sessionId: reqSid,
           appMode: isFriday ? "friday" : "stark",
           backgroundThread: Boolean(reqSid && reqSid !== activeSessionRef.current),
@@ -1100,7 +1130,7 @@ export const App: React.FC = () => {
         .catch(() => {});
 
       const notifyPlg = managedPluginsRef.current.find((p) => p.id === "dsh-telegram-notify");
-      if (notifyPlg?.enabled && notifyPlg.config?.notifyOnPermission !== false) {
+      if (!req.questions?.length && notifyPlg?.enabled && notifyPlg.config?.notifyOnPermission !== false) {
         window.stark
           .sendPluginNotification({
             title: "等待权限批准",
@@ -1365,6 +1395,7 @@ export const App: React.FC = () => {
     return () => {
       unsubNotif();
       unsubPerm();
+      unsubResolved?.();
       unsubAgentReq?.();
       unsubNotifClick?.();
       unsubStatus();
@@ -1437,6 +1468,7 @@ export const App: React.FC = () => {
   }, [activeProject, quickSwitchOpen, settingsOpen]);
 
   const ingestSessionMetadata = (sid: string, res: any, creating = false) => {
+    const target = sessionEngine(sid) === "codex" ? codex : grok;
     const incoming: ModelOption[] = (res?.models?.availableModels || []).map((m: any) => ({
       modelId: m.modelId,
       name: m.name || m.modelId,
@@ -1456,8 +1488,8 @@ export const App: React.FC = () => {
     const saved = rememberSelection(sid, options, { modelId: current });
     if (!creating && activeSessionRef.current !== sid) return incoming;
     if (incoming.length) {
-      setModels((prev) => {
-        if (!prev.length || !prev.every((m) => m.providerId && m.providerId !== "builtin-xai")) return incoming;
+      target.setModels((prev) => {
+        if (target === codex || !prev.length || !prev.every((m) => m.providerId && m.providerId !== "builtin-xai")) return incoming;
         const byId = new Map(incoming.map((m) => [m.modelId, m]));
         return prev.map((m) => {
           const match = byId.get(m.modelId);
@@ -1473,10 +1505,9 @@ export const App: React.FC = () => {
       });
     }
     if (!creating && !pendingSelection(sid)) {
-      const model = incoming.find((m) => m.modelId === saved.modelId) || modelsRef.current.find((m) => m.modelId === saved.modelId);
+      const model = incoming.find((m) => m.modelId === saved.modelId) || target.models.find((m) => m.modelId === saved.modelId);
       if (model) {
-        setSelectedModel(model.modelId);
-        setReasoningEffort(effortCatalog(model, saved.effort, true).selected?.id ?? "");
+        target.select(model, saved.effort);
         if (model.contextWindow) setContextTotalTokens(model.contextWindow);
       }
     }
@@ -1509,7 +1540,6 @@ export const App: React.FC = () => {
       setGitStatus(null);
     }
     setActiveSessionId(null);
-    setPendingPermission(null);
     setContextUsedTokens(0);
     setSessionUsage(null);
     pushHistory(null);
@@ -1518,6 +1548,7 @@ export const App: React.FC = () => {
   const handleSelectThread = async (t: ThreadSummary, recordHistory = true) => {
     setSettingsOpen(false);
     setActiveNav("chat");
+    setSessionStart("idle");
     activeSessionRef.current = t.sessionId;
     setActiveSessionId(t.sessionId);
     setActiveCwd(t.cwd);
@@ -1531,13 +1562,26 @@ export const App: React.FC = () => {
     }
 
     refreshGit(t.cwd);
-    refreshCatalogs(t.cwd, t.sessionId);
+    const codexThread = sessionEngine(t.sessionId) === "codex";
+    if (!codexThread) refreshCatalogs(t.cwd, t.sessionId);
 
     if (!messagesBySession[t.sessionId]) {
       setMessagesBySession((prev) => ({ ...prev, [t.sessionId]: [] }));
+      if (codexThread) setHistoryRequests((prev) => ({ ...prev, [t.sessionId]: "" }));
       try {
         const loaded = await window.stark.loadSession({ sessionId: t.sessionId, cwd: t.cwd });
         ingestSessionMetadata(t.sessionId, loaded);
+        if (codexThread) {
+          const history = await window.stark.readSessionHistory(t.sessionId, t.cwd);
+          setMessagesBySession((prev) => ({ ...prev, [t.sessionId]: history }));
+          setHistoryRequests((prev) => {
+            const next = { ...prev };
+            delete next[t.sessionId];
+            return next;
+          });
+          if (activeSessionRef.current === t.sessionId) refreshSessionTelemetry(t.sessionId);
+          return;
+        }
         const tsMeta = loaded?._desktopMessageTimestamps as
           | {
               user?: Array<number | null>;
@@ -1584,7 +1628,7 @@ export const App: React.FC = () => {
             }),
           };
         });
-      } catch {
+      } catch (error) {
         // Release an empty placeholder so reselecting this session retries the load.
         setMessagesBySession(prev => {
           if (prev[t.sessionId]?.length) return prev;
@@ -1592,7 +1636,10 @@ export const App: React.FC = () => {
           delete next[t.sessionId];
           return next;
         });
-        if (activeSessionRef.current === t.sessionId) showToast("会话加载失败，请重新选择该会话重试");
+        if (codexThread) {
+          const detail = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "") : "";
+          setHistoryRequests((prev) => ({ ...prev, [t.sessionId]: detail || "Codex 会话加载失败" }));
+        } else if (activeSessionRef.current === t.sessionId) showToast("会话加载失败，请重新选择该会话重试");
       }
     }
     if (activeSessionRef.current === t.sessionId) refreshSessionTelemetry(t.sessionId);
@@ -1616,10 +1663,11 @@ export const App: React.FC = () => {
   };
 
   const handleSend = async (
-    opts?: { attachments?: string[]; planMode?: boolean; goalMode?: boolean; revision?: ChatMessage },
+    opts?: { attachments?: string[]; planMode?: boolean; goalMode?: boolean; revision?: ChatMessage; followUpId?: string },
     directText?: string
   ) => {
     if (!activeSessionId && sessionStart === "starting") return;
+    if (isCodex && !codexReady) return;
     const revision = opts?.revision;
     if (activeSessionId && revising.current.has(activeSessionId) && !revision) return;
     const rawText = (directText ?? composerText).trim();
@@ -1675,7 +1723,7 @@ export const App: React.FC = () => {
       if (attachmentThumbs[p]) msgThumbs[p] = attachmentThumbs[p];
     }
 
-    let sessionId = activeSessionId;
+    let sessionId = opts?.followUpId || activeSessionId;
     let startingSession = !sessionId;
     let sessionCwd = sessionId
       ? activeCwd || activeProject || appInfo?.defaultRepoRoot || ""
@@ -1710,6 +1758,8 @@ export const App: React.FC = () => {
 
         const created = await window.stark.newSession({
           cwd: sessionCwd,
+          engine,
+          ...(isCodex && { modelId: selectedModel || undefined, reasoningEffort: reasoningEffort || undefined }),
           rules: memoryChunks.length > 0 ? memoryChunks.join("\n\n") : undefined,
         });
         if (!created?.sessionId) throw new Error("引擎未返回会话 ID");
@@ -1765,7 +1815,7 @@ export const App: React.FC = () => {
         const effort = effortCatalog(model, desired || "", true).selected?.id ?? "";
         setSelectedModel(modelId);
         setReasoningEffort(effort);
-        applySelection(sessionId!, selectedModel, effort);
+        if (!isCodex) applySelection(sessionId!, selectedModel, effort);
       }
 
       const sid = sessionId!;
@@ -1936,7 +1986,8 @@ export const App: React.FC = () => {
         ? "请求频率受限（Rate limited）：当前大模型服务触发了限流，请稍等几秒后重试。"
         : cleaned || rawErr;
       if (startingSession) {
-        const needsAuth = /authentication required/i.test(friendlyError);
+        const needsAuth = !isCodex && /authentication required/i.test(friendlyError);
+        if (isCodex) retry();
         setSessionStart(needsAuth ? "auth" : "idle");
         if (!needsAuth) showToast(`无法创建会话：${friendlyError}`);
       } else if (sid) {
@@ -1960,7 +2011,7 @@ export const App: React.FC = () => {
         if (steerItem) {
           steerPendingRef.current[sid] = null;
           setTimeout(() => {
-            handleSend({ attachments: steerItem.attachments || [] }, steerItem.text);
+            handleSend({ followUpId: sid, attachments: steerItem.attachments || [] }, steerItem.text);
           }, 90);
         } else {
           const pendingList = queuedBySessionRef.current[sid] || [];
@@ -1968,12 +2019,12 @@ export const App: React.FC = () => {
             const [nextItem, ...rest] = pendingList;
             setQueuedBySession((prev) => ({ ...prev, [sid]: rest }));
             setTimeout(() => {
-              handleSend({ attachments: nextItem.attachments || [] }, nextItem.text);
+              handleSend({ followUpId: sid, attachments: nextItem.attachments || [] }, nextItem.text);
             }, 90);
           }
         }
       }
-      setPendingPermission(null);
+      if (sid) setPermissions((prev) => prev.filter((req) => req.sessionId !== sid));
       if (activeSessionRef.current === sid) refreshGit(sessionCwd);
       refreshSessions();
     }
@@ -2349,6 +2400,44 @@ export const App: React.FC = () => {
   }, [threads, runningSessions, desktopState, appMode]);
 
   const activeThread = decoratedThreads.find((t) => t.sessionId === activeSessionId) || null;
+  // Codex archives its native thread. Remove the local row only after the engine confirms.
+  const removeThreads = async (ids: string[]) => {
+    const removed = new Set<string>();
+    let failure = "";
+    for (const id of ids) {
+      const result = await window.stark.deleteSession(id).catch((error) => ({ ok: false, error: error.message }));
+      if (result.ok) removed.add(id);
+      else failure ||= result.error || "移除聊天失败";
+    }
+    if (removed.size) {
+      setThreads((prev) => prev.filter((t) => !removed.has(t.sessionId)));
+      setMessagesBySession((prev) => {
+        const next = { ...prev };
+        for (const id of removed) delete next[id];
+        return next;
+      });
+      setActiveSessionId((prev) => prev && removed.has(prev) ? null : prev);
+      const state = desktopStateRef.current;
+      const keep = (id: string) => !removed.has(id);
+      await updateState({
+        pinnedSessionIds: state.pinnedSessionIds.filter(keep),
+        archivedSessionIds: state.archivedSessionIds.filter(keep),
+        unreadSessionIds: state.unreadSessionIds.filter(keep),
+      });
+    }
+    if (failure) showToast(failure);
+    else if (ids.some((id) => sessionEngine(id) === "codex")) showToast("已从列表移除，Codex 会话已在 CLI 中归档");
+    else showToast(ids.length === 1 ? "已删除聊天" : `已删除 ${removed.size} 条聊天记录`);
+  };
+  const switchEngine = (next: typeof engine) => {
+    if (sessionStart === "starting" || next === engine) return;
+    choose(next);
+    if (activeSessionId) {
+      handleNewThread(activeThread?.projectRoot || activeCwd);
+    } else {
+      setSessionStart("idle");
+    }
+  };
   const archivedThreads = decoratedThreads.filter((t) => t.archived);
   const activeMessages = activeSessionId ? messagesBySession[activeSessionId] || [] : [];
 
@@ -2663,7 +2752,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const state = pendingPermission ? "waiting" : anySessionRunning ? "running" : "idle";
-    const runningSid = Object.entries(runningSessions).find(([, v]) => Boolean(v))?.[0] || activeSessionId;
+    const runningSid = pendingPermission?.sessionId || Object.entries(runningSessions).find(([, v]) => Boolean(v))?.[0] || activeSessionId;
     const targetThread = runningSid ? threads.find((th) => th.sessionId === runningSid) : null;
     const threadTitle =
       (runningSid && desktopState.threadTitles?.[runningSid]) ||
@@ -2686,7 +2775,7 @@ export const App: React.FC = () => {
 
     let statusText = "";
     if (pendingPermission) {
-      statusText = "等待你的批准";
+      statusText = pendingPermission.questions?.length ? "等待你的回复" : "等待你的批准";
     } else if (anySessionRunning) {
       statusText = activeTool?.title
         ? activeTool.title.slice(0, 38)
@@ -2745,20 +2834,23 @@ export const App: React.FC = () => {
         }}
         authInfo={authInfo}
         backendStatus={backendStatus}
-        models={models}
+        models={grok.models}
         onModelsUpdated={(nextModels, preferredModelId) => {
-          setModels(nextModels);
-          if (preferredModelId) {
-            setSelectedModel(preferredModelId);
-            const found = nextModels.find((m) => m.modelId === preferredModelId);
-            setReasoningEffort(effortCatalog(found, "", false).defaultLevel?.id ?? "");
-            if (found?.contextWindow) setContextTotalTokens(found.contextWindow);
-          } else if (nextModels.length > 0 && !nextModels.some((m) => m.modelId === selectedModel)) {
-            setSelectedModel(nextModels[0].modelId);
-            setReasoningEffort(effortCatalog(nextModels[0], "", false).defaultLevel?.id ?? "");
+          grok.setModels(nextModels);
+          if (preferredModelId || !nextModels.some((m) => m.modelId === grok.selectedModel)) {
+            const found = nextModels.find((m) => m.modelId === preferredModelId) || nextModels[0];
+            grok.select(found);
+            if (!isCodex && found?.contextWindow) setContextTotalTokens(found.contextWindow);
           }
         }}
         onSelectModelAndBack={async (found) => {
+          if (isCodex) {
+            grok.select(found);
+            switchEngine("grok");
+            setSettingsOpen(false);
+            setActiveNav("chat");
+            return;
+          }
           const modelId = found.modelId;
           const prefs = desktopState.effortSlider;
           const previous = effortCatalog(models.find((m) => m.modelId === selectedModel), reasoningEffort, !!prefs?.showOff);
@@ -2811,13 +2903,7 @@ export const App: React.FC = () => {
             archivedSessionIds: desktopState.archivedSessionIds.filter((id) => id !== sid),
           })
         }
-        onDeleteThread={async (sid) => {
-          await window.stark.deleteSession(sid);
-          setThreads((prev) => prev.filter((x) => x.sessionId !== sid));
-          updateState({
-            archivedSessionIds: desktopState.archivedSessionIds.filter((id) => id !== sid),
-          });
-        }}
+        onDeleteThread={(sid) => removeThreads([sid])}
         onArchiveAllChats={async () => {
           const allIds = Array.from(
             new Set([
@@ -2829,21 +2915,7 @@ export const App: React.FC = () => {
           setActiveSessionId(null);
           showToast("已归档所有聊天");
         }}
-        onDeleteAllChats={async () => {
-          const allIds = threads.map((t) => t.sessionId);
-          for (const sid of allIds) {
-            await window.stark.deleteSession(sid).catch(() => {});
-          }
-          setThreads([]);
-          setMessagesBySession({});
-          setActiveSessionId(null);
-          await updateState({
-            archivedSessionIds: [],
-            pinnedSessionIds: [],
-            unreadSessionIds: [],
-          });
-          showToast("已永久删除所有聊天");
-        }}
+        onDeleteAllChats={() => removeThreads(threads.map((t) => t.sessionId))}
         onCreateWorktree={async (name) => {
           const wt = await window.stark.gitCreateWorktree(activeCwd, name);
           setActiveCwd(wt.path);
@@ -3009,14 +3081,7 @@ export const App: React.FC = () => {
             (th) => !th.archived && (normPath(th.projectRoot) === clean || normPath(th.cwd) === clean)
           );
           if (targets.length === 0) return;
-          const ids = targets.map((th) => th.sessionId);
-          for (const sid of ids) {
-            await window.stark.deleteSession(sid).catch(() => {});
-          }
-          const idSet = new Set(ids);
-          setThreads((prev) => prev.filter((item) => !idSet.has(item.sessionId)));
-          if (activeSessionId && idSet.has(activeSessionId)) setActiveSessionId(null);
-          showToast(`已删除 ${ids.length} 条聊天记录`);
+          await removeThreads(targets.map((th) => th.sessionId));
         }}
         threads={decoratedThreads}
         sections={desktopState.sections}
@@ -3101,13 +3166,7 @@ export const App: React.FC = () => {
           if (activeSessionId === th.sessionId) setActiveSessionId(null);
           showToast("已归档聊天（可在设置 → 已归档的聊天中恢复）");
         }}
-        onDeleteThread={async (th) => {
-          const sid = th.sessionId;
-          await window.stark.deleteSession(sid);
-          setThreads((prev) => prev.filter((item) => item.sessionId !== sid));
-          if (activeSessionId === sid) setActiveSessionId(null);
-          showToast("已删除聊天");
-        }}
+        onDeleteThread={(th) => removeThreads([th.sessionId])}
         botTeam={botTeam}
         selectedBotTarget={selectedBotTarget}
         onSelectBotTarget={(target) => {
@@ -3142,6 +3201,7 @@ export const App: React.FC = () => {
         }}
         authInfo={authInfo}
         backendStatus={backendStatus}
+        codexStatus={isCodex && appMode !== "bot" ? codexInfo : undefined}
         companyName={companyName}
         logoSeries={desktopState.logoSeries || "si"}
         profile={currentProfile}
@@ -3216,8 +3276,8 @@ export const App: React.FC = () => {
             onRunningChange={setBotRunningMap}
             modalRequest={botModalRequest}
             onClearModalRequest={() => setBotModalRequest("none")}
-            models={models}
-            defaultModelId={selectedModel}
+            models={grok.models}
+            defaultModelId={grok.selectedModel}
             activeProject={activeProject}
             backendStatus={backendStatus}
             onShowToast={showToast}
@@ -3225,11 +3285,9 @@ export const App: React.FC = () => {
           {pendingPermission && (
             <div style={{ position: "absolute", left: "20%", right: "5%", bottom: 18, zIndex: 110 }}>
               <PermissionBar
+                source={permissionSource}
                 request={pendingPermission}
-                onRespond={async (rpcId, optionId, cancelled) => {
-                  await window.stark.respondPermission({ rpcId, optionId, cancelled });
-                  setPendingPermission(null);
-                }}
+                onRespond={respondPermission}
               />
             </div>
           )}
@@ -3251,13 +3309,7 @@ export const App: React.FC = () => {
           activeSessionId={activeSessionId}
           onSelectThread={(t) => handleSelectThread(t, true)}
           onNewThread={() => handleNewThread(null)}
-          onDeleteThreadById={async (th) => {
-            const sid = th.sessionId;
-            await window.stark.deleteSession(sid).catch(() => {});
-            setThreads((prev) => prev.filter((item) => item.sessionId !== sid));
-            if (activeSessionId === sid) setActiveSessionId(null);
-            showToast("已删除聊天");
-          }}
+          onDeleteThreadById={(th) => removeThreads([th.sessionId])}
           onOpenSettings={(sec) => {
             setSettingsSection(sec || "general");
             setSettingsOpen(true);
@@ -3354,14 +3406,7 @@ export const App: React.FC = () => {
             setActiveSessionId(null);
             showToast("已归档聊天（可在设置 → 已归档的聊天中恢复）");
           }}
-          onDeleteThread={async () => {
-            if (!activeSessionId) return;
-            const sid = activeSessionId;
-            await window.stark.deleteSession(sid);
-            setThreads((prev) => prev.filter((x) => x.sessionId !== sid));
-            setActiveSessionId(null);
-            showToast("已删除聊天");
-          }}
+          onDeleteThread={() => activeSessionId && removeThreads([activeSessionId])}
         />
           <div ref={chatSurfaceRef} className="chat-surface-card">
             <div className="chat-main-pane">
@@ -3534,7 +3579,7 @@ export const App: React.FC = () => {
                   <MessageStream
                     key={activeSessionId}
                     messages={activeMessages}
-                    onReviseUserMessage={reviseUserMessage}
+                    onReviseUserMessage={isCodex ? undefined : reviseUserMessage}
                     activeCwd={activeCwd}
                     gitStatus={gitStatus}
                     isRunning={isCurrentRunning}
@@ -3598,11 +3643,9 @@ export const App: React.FC = () => {
 
                 {pendingPermission && (
                   <PermissionBar
+                    source={permissionSource}
                     request={pendingPermission}
-                    onRespond={async (rpcId, optionId, cancelled) => {
-                      await window.stark.respondPermission({ rpcId, optionId, cancelled });
-                      setPendingPermission(null);
-                    }}
+                    onRespond={respondPermission}
                   />
                 )}
 
@@ -3620,7 +3663,7 @@ export const App: React.FC = () => {
                   />
                 )}
 
-                {!activeSessionId && sessionStart === "auth" && (
+                {!isCodex && !activeSessionId && sessionStart === "auth" && (
                   <div role="alert" className="permission-banner">
                     <div className="permission-header">{tr("请在设置中配置模型提供商或登录账号，然后重新发送。")}</div>
                     <div className="permission-actions">
@@ -3634,7 +3677,16 @@ export const App: React.FC = () => {
                   </div>
                 )}
                 <Composer
-                  sessionKey={currentParentThreadKey}
+                  sessionKey={engine + ":" + currentParentThreadKey}
+                  engine={engine}
+                  onSelectEngine={switchEngine}
+                  engineLocked={sessionStart === "starting"}
+                  codexInfo={codexInfo}
+                  engineError={isCodex ? statusError || historyStatus : null}
+                  onRefreshEngine={() => {
+                    retry();
+                    if (activeThread && !messagesBySession[activeThread.sessionId]) handleSelectThread(activeThread, false);
+                  }}
                   isNewChat={!activeSessionId}
                   appMode={appMode}
                   value={composerText}
@@ -3707,8 +3759,9 @@ export const App: React.FC = () => {
                     updateState({ followUpMode: "steer" });
                     showToast(tr("已关闭排队，后续消息将直接引导当前运行"));
                   }}
-                  disabled={!backendStatus?.running || (!activeSessionId && sessionStart === "starting")}
-                  onConfigureModels={() => {
+                  disabled={(isCodex ? !codexReady : !backendStatus?.running)
+                    || (!activeSessionId && sessionStart === "starting")}
+                  onConfigureModels={isCodex ? undefined : () => {
                     setSettingsSection("providers");
                     setSettingsOpen(true);
                   }}
@@ -3735,23 +3788,18 @@ export const App: React.FC = () => {
                   onToggleSubagentBoost={handleToggleSubagentBoost}
                   execMode={desktopState.execMode}
                   onSelectExecMode={(m: ExecMode) => updateState({ execMode: m })}
-                  approvalMode={desktopState.approvalMode}
+                  approvalMode={isCodex ? "ask" : desktopState.approvalMode}
                   onSelectApprovalMode={(m: ApprovalMode) => {
+                    if (isCodex) return;
                     updateState({ approvalMode: m });
-                    if (m === "full" && pendingPermission && !pendingPermission.botSession) {
+                    if (m === "full" && pendingPermission && !pendingPermission.botSession &&
+                        pendingPermission.sessionId === activeSessionId && sessionEngine(pendingPermission.sessionId) === "grok") {
                       const opts = Array.isArray(pendingPermission.options) ? pendingPermission.options : [];
                       const allowOpt =
                         opts.find((o) => String(o?.kind || "").includes("allow_always")) ||
                         opts.find((o) => String(o?.kind || "").includes("allow")) ||
                         opts[0];
-                      window.stark
-                        .respondPermission({
-                          rpcId: pendingPermission.rpcId,
-                          optionId: allowOpt?.optionId || "allow_once",
-                          cancelled: false,
-                        })
-                        .catch(() => {});
-                      setPendingPermission(null);
+                      void respondPermission(pendingPermission.rpcId, allowOpt?.optionId || "allow_once", false);
                     }
                   }}
                   activeCwd={activeCwd}
@@ -3786,8 +3834,8 @@ export const App: React.FC = () => {
                     setPendingQuotes((prev) => prev.filter((q) => q.id !== id))
                   }
                   onOpenSketch={() => setSketchOpen(true)}
-                  plugins={plugins}
-                  skills={skills}
+                  plugins={isCodex ? [] : plugins}
+                  skills={isCodex ? [] : skills}
                   voiceLang={desktopState.voiceLang}
                   voiceConfig={desktopState.voice}
                   voiceEnabled={desktopState.personalization?.starkVoiceEnabled !== false}
@@ -3931,9 +3979,9 @@ export const App: React.FC = () => {
               contextInspectorEnabled={isPluginOn("dsh-context")}
               archifyEnabled={isPluginOn("archify-dsh")}
               approvalMode={desktopState.approvalMode}
-              models={models}
-              selectedModel={selectedModel}
-              reasoningEffort={reasoningEffort}
+              models={grok.models}
+              selectedModel={grok.selectedModel}
+              reasoningEffort={grok.reasoningEffort}
               voiceLang={desktopState.voiceLang}
               browserSettings={desktopState.browserSettings}
               onAttachBrowserScreenshot={async (filePath) => {

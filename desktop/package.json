@@ -8,6 +8,9 @@
   "scripts": {
     "dev:vite": "vite",
     "build": "vite build",
+    "build:codex": "cd ../engines/codex/codex-rs && cargo build --locked -p codex-cli --bin codex -p codex-code-mode-host --bin codex-code-mode-host",
+    "codex:login": "codex login",
+    "test:engines": "node --test test/acp-bridge.test.cjs test/codex-bridge.test.cjs test/codex-engine.test.cjs test/codex-events.test.cjs test/codex-sessions.test.cjs",
     "start": "vite build && electron .",
     "dev": "node scripts/dev.cjs ."
   },
@@ -26,5 +29,8 @@
     "electron": "^35.1.5",
     "typescript": "^5.8.2",
     "vite": "^6.2.2"
+  },
+  "optionalDependencies": {
+    "@openai/codex": "0.175.0"
   }
 }

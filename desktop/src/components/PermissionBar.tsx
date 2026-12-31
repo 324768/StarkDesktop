@@ -2,10 +2,13 @@ import React from "react";
 import { ShieldAlert } from "lucide-react";
 import type { PermissionRequest } from "../types";
 import { useI18n } from "../i18n";
+import { engineNames, sessionEngine } from "../useChatEngine";
+import { CodexQuestions } from "./CodexQuestions";
 
-interface PermissionBarProps {
+export interface PermissionBarProps {
   request: PermissionRequest;
-  onRespond: (rpcId: number, optionId?: string, cancelled?: boolean) => void;
+  source?: string;
+  onRespond: (rpcId: number, optionId?: string, cancelled?: boolean, answers?: Record<string, string[]>) => void;
 }
 
 function sanitizeOptionLabel(name: string, t: (k: string) => string): string {
@@ -16,8 +19,11 @@ function sanitizeOptionLabel(name: string, t: (k: string) => string): string {
   return branded;
 }
 
-export const PermissionBar: React.FC<PermissionBarProps> = ({ request, onRespond }) => {
+export const PermissionBar: React.FC<PermissionBarProps> = ({ request, source, onRespond }) => {
   const { t } = useI18n();
+  if (request.questions?.length) {
+    return <CodexQuestions key={request.rpcId} request={request} source={source} onRespond={onRespond} />;
+  }
   const title = (request.toolCall?.title || request.toolCall?.kind || t("工具调用")).replace(
     /\bGrok(?:\s+Build)?\b/gi,
     "S.T.A.R.K."
@@ -40,7 +46,7 @@ export const PermissionBar: React.FC<PermissionBarProps> = ({ request, onRespond
       <div className="permission-header">
         <ShieldAlert size={15} />
         <span>
-          {t("需要批准")} · {title}
+          {engineNames[sessionEngine(request.sessionId)]} · {source && `${source} · `}{t("需要批准")} · {title.replace(/^Codex · /, "")}
         </span>
       </div>
 
