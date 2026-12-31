@@ -78,6 +78,7 @@ import { SkydiveLaunchIcon } from "./SkydiveIcon";
 import { useI18n } from "../i18n";
 import { baseName, normPath } from "../projectPath";
 import { engineNames, sessionEngine } from "../useChatEngine";
+import { EngineLogo } from "./EngineLogo";
 
 const ALL_CUSTOMIZABLE_TABS: CustomizableNavTab[] = [
   "automations",
@@ -571,8 +572,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
         {datePrefix && <span className="pt-thread-date-prefix">{datePrefix}</span>}
         {!isRenaming && (
-          <span className="thread-engine" data-engine-id={engine} title={engineNames[engine]}>
-            {engine === "codex" ? "Codex" : "Grok"}
+          <span className="thread-engine" data-engine-id={engine}>
+            <EngineLogo engine={engine} standalone />
           </span>
         )}
         {isRenaming ? (
@@ -768,14 +769,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
             <div className="menu-divider" />
             <div style={{ padding: "8px 10px", fontSize: 12.5, color: "var(--text-secondary)" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 6 }}>
+              <div className="engine-status">
                 <span className={`status-dot ${backendStatus?.running ? "online" : "offline"}`} />
-                <span>Grok Build · {backendStatus?.running ? t("Agent 引擎在线") : t("Agent 引擎未连接")}</span>
+                <EngineLogo engine="grok" />
+                <span>{engineNames.grok} · {backendStatus?.running ? t("Agent 引擎在线") : t("Agent 引擎未连接")}</span>
               </div>
               {codexStatus !== undefined && (
                 <div className="engine-status">
                   <span className={`status-dot ${codexStatus?.running && !codexStatus.error ? "online" : "offline"}`} />
-                  <span>Codex CLI · {codexStatus === null ? "…" : codexStatus.running && !codexStatus.error
+                  <EngineLogo engine="codex" />
+                  <span>{engineNames.codex} · {codexStatus === null ? "…" : codexStatus.running && !codexStatus.error
                     ? t("Agent 引擎在线") : t("Agent 引擎未连接")}</span>
                 </div>
               )}
@@ -783,7 +786,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div style={{ color: "var(--text-muted)", fontSize: 12 }}>{t("当前无进行中的后台任务")}</div>
               ) : (
                 runningThreads.map((tItem) => (
-                  <div key={tItem.sessionId} style={{ fontSize: 12, padding: "2px 0" }}>
+                  <div key={tItem.sessionId} className="engine-status">
+                    <EngineLogo engine={sessionEngine(tItem.sessionId)} standalone />
                     {t("运行中：{title}", { title: tItem.title })}
                   </div>
                 ))

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { MessageCircleQuestion } from "lucide-react";
+import { EngineLogo } from "./EngineLogo";
 import type { PermissionBarProps } from "./PermissionBar";
 import { useI18n } from "../i18n";
 import "../styles/codex-questions.css";
@@ -38,7 +38,7 @@ export function CodexQuestions({ request, source, onRespond }: PermissionBarProp
       }}
     >
       <div className="permission-header">
-        <MessageCircleQuestion size={16} />
+        <EngineLogo engine="codex" />
         <span>Codex CLI{source && ` · ${source}`}</span>
       </div>
       <div className="codex-questions-list">

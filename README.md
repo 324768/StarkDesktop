@@ -41,9 +41,11 @@ cd desktop && npm ci && npm start
 
 Open the **Grok Build** / **Codex CLI** menu next to the plus button in the main composer. The desktop remembers the selection for new chats. Switching from an existing thread opens a new draft in the same project. Reopening the original thread restores its engine. Both processes can run at once. Use separate worktrees if they will edit the same files.
 
-- **Grok Build** uses the existing ACP bridge and model provider settings. Existing conversations, side chats, team bots and mobile sessions continue to use this backend.
+- **Grok Build** uses the existing ACP bridge and model provider settings. Choose it to compare models, use desktop plugins, or continue on mobile. Existing Grok conversations, side chats, team bots and mobile sessions use this backend.
 - **Codex CLI** uses a local `codex app-server` process over stdio. It reads its own login, models and settings from the CLI environment (`CODEX_HOME`, normally `~/.codex`). For a first login, run `npm --prefix desktop run codex:login` from the repository root and refresh the engine. Codex uses workspace-write with on-request approvals, independent of the Grok approval mode.
 - Only Codex threads created by this desktop are listed. Their IDs, working directories and model selections are indexed in `~/.stark/codex-sessions.json`. Codex stores the transcripts. Removing a Codex thread archives it in Codex. Message rewind is currently available on Grok Build only.
+
+Both engines can edit code. For example, use your Codex CLI configuration to debug, refactor across files, write tests or review a diff. The engines share the project files. Switching does not copy chat history or automatically retry a failed task. The Grok and OpenAI logos in the engine picker and conversation list are from [SVGStack](https://svgstack.com/).
 
 The desktop checks `STARK_CODEX_BIN`, then a release or debug build under `engines/codex/codex-rs/target`, then the project-local optional npm package, then a CLI on `PATH`. The matching official npm package and source are pinned to 0.175.0. The Grok binary override remains `STARK_BACKEND_BIN`.
 

@@ -159,17 +159,28 @@ test("an offline Grok engine still allows switching, Escape, and macOS attachmen
   platform: "MacIntel", testEngines: true,
 }, async p => {
   const trigger = p.locator(".engine-trigger");
+  const logo = trigger.locator(".engine-icon");
+  const grokIcon = await logo.getAttribute("src");
+  assert.ok(grokIcon);
   await trigger.click();
+  const grok = p.locator('.engine-menu [data-engine="grok"]');
+  const codex = p.locator('.engine-menu [data-engine="codex"]');
+  assert.match(await grok.innerText(), /手机|mobile/);
+  assert.match(await codex.innerText(), /重构|refactor/);
+  assert.equal(await grok.getAttribute("aria-pressed"), "true");
   await p.keyboard.press("Escape");
   assert.equal(await trigger.getAttribute("aria-expanded"), "false");
   await trigger.click();
-  await p.locator('.engine-menu [data-engine="codex"]').click();
+  await codex.click();
   assert.match(await trigger.innerText(), /Codex CLI/);
+  assert.notEqual(await logo.getAttribute("src"), grokIcon);
   await main(p).press("Meta+u");
   assert.equal(await count(p, "pick"), 1);
   await main(p).fill("keep this draft");
   await trigger.click();
-  await p.locator('.engine-menu [data-engine="grok"]').click();
+  assert.equal(await codex.getAttribute("aria-pressed"), "true");
+  await grok.click();
+  assert.equal(await logo.getAttribute("src"), grokIcon);
   assert.equal(await main(p).inputValue(), "keep this draft");
   assert.equal(await count(p, "send"), 0);
 });

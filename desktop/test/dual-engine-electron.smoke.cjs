@@ -208,6 +208,10 @@ async function check(home, cwd, requests) {
 async function checkUI(page) {
   const trigger = page.locator(".engine-trigger").first();
   await trigger.click();
+  const logos = page.locator(".engine-menu .engine-wordmark");
+  assert.equal(await logos.count(), 2);
+  await logos.evaluateAll(images => Promise.all(images.map(image => image.decode())));
+  assert.notEqual(await logos.first().getAttribute("src"), await logos.last().getAttribute("src"));
   await page.locator('[data-engine="codex"]').last().click();
   await page.locator(".engine-trigger .spin").waitFor({ state: "detached" });
   const input = page.locator(".composer-textarea").first();
@@ -215,10 +219,16 @@ async function checkUI(page) {
   await input.press("Enter");
   await page.getByText("CODEX_REPLY", { exact: true }).first().waitFor();
   await trigger.click();
+  assert.match(await page.locator(".engine-menu").innerText(), /原对话保留|original chat/);
   await page.locator('[data-engine="grok"]').last().click();
   await input.fill("UI_GROK_TURN");
   await input.press("Enter");
   await page.getByText("GROK_REPLY", { exact: true }).first().waitFor();
+  for (const [id, name] of [["grok", "Grok Build"], ["codex", "Codex CLI"]]) {
+    const icon = page.locator(`.thread-engine[data-engine-id="${id}"] img`).first();
+    await icon.evaluate(image => image.decode());
+    assert.equal(await icon.getAttribute("alt"), name);
+  }
   await page.locator("aside").getByText("UI_CODEX_TURN", { exact: true }).first().click();
   await page.getByText("CODEX_REPLY", { exact: true }).first().waitFor();
   assert.match(await trigger.innerText(), /Codex/);

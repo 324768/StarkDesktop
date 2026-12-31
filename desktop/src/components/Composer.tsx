@@ -49,7 +49,18 @@ import { applyVoiceDictionary, normalizeVoiceConfig } from "../voice/voiceUtils"
 import { getLanguageMeta, useI18n } from "../i18n";
 import { baseName } from "../projectPath";
 import { engineNames } from "../useChatEngine";
-import "../styles/chat-engine.css";
+import { EngineLogo } from "./EngineLogo";
+
+const engineGuide = {
+  grok: {
+    zh: "用不同模型对比开发方案，用插件查资料，或在手机上继续对话。",
+    en: "Compare approaches across models, research with plugins, or continue on mobile.",
+  },
+  codex: {
+    zh: "沿用 Codex 的模型配置，排查故障、跨文件重构、补写测试或审查改动。",
+    en: "Use your Codex setup to debug, refactor across files, add tests, or review changes.",
+  },
+};
 
 interface ComposerProps {
   isNewChat: boolean;
@@ -1201,15 +1212,21 @@ export const Composer: React.FC<ComposerProps> = ({
                     onSelectEngine(id);
                     textareaRef.current?.focus();
                   }}>
-                  {engineNames[id]}
-                  {engine === id ? <Check size={15} /> : !isNewChat && <span className="shortcut-hint">{t("新聊天")}</span>}
+                  <EngineLogo engine={id} wordmark />
+                  <span className="engine-option">
+                    <span className="engine-name">
+                      {engineNames[id]}
+                      {engine === id && <Check aria-hidden size={16} />}
+                    </span>
+                    <span className="engine-guide">{engineGuide[id][zh ? "zh" : "en"]}</span>
+                  </span>
                 </button>
               ))}
               <div className="menu-divider" />
               <div className="engine-caption">
                 {isNewChat
-                  ? zh ? "记住选择，作为新聊天的默认引擎。" : "Remember this choice for new chats."
-                  : zh ? "切换会在同一项目新建聊天，原对话保留。" : "Switching starts a new chat in this project and keeps this conversation."}
+                  ? zh ? "新聊天默认使用所选引擎。" : "New chats will use the selected engine."
+                  : zh ? "切换后会在同一项目新建聊天。原对话保留，聊天记录不会带入新对话。" : "Switching starts a new chat in this project. Your original chat stays here and its history won’t carry over."}
               </div>
               {engine === "codex" && codexInfo?.running && !engineError && (
                 <div className="engine-details" title={codexInfo.binaryPath}>
@@ -1423,6 +1440,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   className="engine-trigger" aria-expanded={popover === "engine"}
                   title={zh ? "选择引擎" : "Select engine"}
                   onClick={() => setPopover((p) => p === "engine" ? "none" : "engine")}>
+                  <EngineLogo engine={engine} />
                   <span>{engineNames[engine]}</span>
                   {engine === "codex" && !codexInfo ? <Loader2 className="spin" size={13} /> : <ChevronDown size={13} />}
                 </button>

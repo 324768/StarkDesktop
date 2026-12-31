@@ -1,5 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Bot, MessageSquare, Search, Users } from "lucide-react";
+import { ArrowDown, ArrowUp, Bot, Search, Users } from "lucide-react";
+import { sessionEngine } from "../useChatEngine";
+import { EngineLogo } from "./EngineLogo";
 import type { BotTeamState, ThreadSummary } from "../types";
 import { shortcut } from "../desktopShortcuts";
 import "../styles/quick-switch.css";
@@ -74,11 +76,11 @@ export function QuickSwitch({ threads, team, onClose, onThread, onTarget }: Prop
         <div id="quick-options" role="listbox" aria-label="可切换的对话">
           {!rows.length && <p>没有找到匹配的对话</p>}
           {rows.map((row,i) => {
-            const Icon = row.type === "thread" ? MessageSquare : row.type === "bot" ? Bot : Users;
+            const Icon = row.type === "bot" ? Bot : Users;
             return (
               <button type="button" tabIndex={-1} key={row.type + row.id} role="option" id={"quick-row-" + i}
                 aria-selected={i === selected} onClick={() => activate(i)}>
-                <Icon size={16} />
+                {row.type === "thread" ? <EngineLogo engine={sessionEngine(row.id)} standalone /> : <Icon size={16} />}
                 <span>{row.title}</span>
                 <small>{row.detail}</small>
               </button>
