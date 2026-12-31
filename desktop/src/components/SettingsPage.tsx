@@ -57,7 +57,7 @@ import type {
   ThreadSummary,
   UserProfile,
 } from "../types";
-import { StarkAnimatedLogo } from "./StarkLogo";
+import { EngineUpdateNotice, EngineUpdateSection, type EngineUpdates } from "./EngineUpdates";
 import { AppearanceVisualSection } from "./AppearanceVisualSection";
 import { SliderSettings } from "./effort/SliderSettings";
 import { normalizeSliderSettings } from "./effort/settings";
@@ -103,6 +103,7 @@ function formatBytes(b: number): string {
 
 interface SettingsPageProps {
   initialSection?: string;
+  engineUpdates: EngineUpdates;
   onBack: () => void;
   appInfo: AppInfo | null;
   profile: UserProfile;
@@ -152,6 +153,7 @@ type NavGroup = {
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   initialSection,
+  engineUpdates,
   onBack,
   appInfo,
   profile,
@@ -246,6 +248,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       group: t("应用"),
       items: [
         { id: "general", label: t("常规"), icon: <Settings size={15} /> },
+        { id: "about", label: t("关于与更新"), icon: <RefreshCw size={15} /> },
         { id: "appearance", label: t("外观"), icon: <Sun size={15} /> },
         { id: "notifications", label: t("通知"), icon: <Bell size={15} /> },
         { id: "voice", label: t("语音"), icon: <Mic size={15} /> },
@@ -293,19 +296,33 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   ];
 
   const q = search.trim().toLowerCase();
+  const updateMatch = [t("引擎"), "grok-build", "Stark", t("版本")].some(label => label.toLowerCase().includes(q));
   const sliderMatch = !t("外观").toLowerCase().includes(q)
     && [t("滑条设置"), t("推理强度")].some((label) => label.toLowerCase().includes(q));
   const filteredGroups = groups
     .map((g) => ({
       ...g,
       items: q
-        ? g.items.filter((i) => i.label.toLowerCase().includes(q) || (i.id === "appearance" && sliderMatch))
+        ? g.items.filter((i) =>
+            i.label.toLowerCase().includes(q) ||
+            (i.id === "appearance" && sliderMatch) ||
+            (i.id === "about" && updateMatch)
+          )
         : g.items,
     }))
     .filter((g) => g.items.length > 0);
 
   return (
     <div className="settings-shell">
+      {section !== "about" && (
+        <EngineUpdateNotice
+          updates={engineUpdates}
+          onOpen={() => {
+            setSearch("");
+            setSection("about");
+          }}
+        />
+      )}
       {/* Left Settings Sidebar (Fixed header & search, scrollable categories — Image 3) */}
       <aside className="settings-sidebar">
         <div className="settings-sidebar-top">
@@ -475,28 +492,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </>
           )}
 
-          {/* 关于 S.T.A.R.K. (个人资料) */}
           {section === "about" && (
-            <>
-              <h1 className="settings-page-title">S.T.A.R.K.</h1>
-              <p className="settings-page-subtitle">{companyName}</p>
-              <div className="card-box" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 14, padding: 28 }}>
-                <div style={{ width: "100%", maxWidth: 420 }}>
-                  <StarkAnimatedLogo
-                    theme={effectiveTheme}
-                    series={activeLogoSeries}
-                    variant={desktopState.logoVariant}
-                    showCardBackground
-                  />
-                </div>
-                <div style={{ fontSize: 14, fontWeight: 600, letterSpacing: "0.06em" }}>
-                  S.T.A.R.K. Desktop v{appInfo?.version || "2.0.0"}
-                </div>
-                <div style={{ fontSize: 12.5, color: "var(--text-secondary)", textAlign: "center" }}>
-                  {companyName}
-                </div>
-              </div>
-            </>
+            <EngineUpdateSection
+              updates={engineUpdates}
+              desktopVersion={appInfo?.version}
+              companyName={companyName}
+              theme={effectiveTheme}
+              logoSeries={activeLogoSeries}
+              logoVariant={desktopState.logoVariant}
+            />
           )}
 
           {/* 外观 */}
@@ -1084,6 +1088,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     {t("重启引擎")}
                   </button>
                 </div>
+              </div>
+              <div className="settings-row-line">
+                <div className="settings-row-label">{t("引擎版本与更新")}</div>
+                <button type="button" className="btn-secondary" onClick={() => setSection("about")}>
+                  {t("关于与更新")} <ChevronRight size={14} />
+                </button>
               </div>
               <div className="settings-row-line">
                 <div>

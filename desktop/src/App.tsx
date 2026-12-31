@@ -48,6 +48,7 @@ import { Composer } from "./components/Composer";
 import { SummaryDrawer, type SummarySubagentItem } from "./components/SummaryDrawer";
 import { SideWorkspace } from "./components/SideWorkspace";
 import { SettingsPage } from "./components/SettingsPage";
+import { EngineUpdateNotice, useEngineUpdates } from "./components/EngineUpdates";
 import { SketchModal } from "./components/SketchModal";
 import { ProfilePage } from "./components/ProfilePage";
 import { StarkBotView, type ChatDraft } from "./components/StarkBotView";
@@ -172,8 +173,13 @@ export const App: React.FC = () => {
   });
   const [botModalRequest, setBotModalRequest] = useState<"none" | "new-bot" | "new-group" | "team-memory">("none");
 
-  const [settingsOpen, setSettingsOpen] = useState(() => new URLSearchParams(location.search).get("settings") === "providers");
-  const [settingsSection, setSettingsSection] = useState(settingsOpen ? "providers" : "account");
+  const [initialSettings] = useState(() => {
+    const section = new URLSearchParams(location.search).get("settings");
+    return section === "providers" || section === "about" ? section : null;
+  });
+  const [settingsOpen, setSettingsOpen] = useState(Boolean(initialSettings));
+  const [settingsSection, setSettingsSection] = useState<string>(initialSettings || "account");
+  const engineUpdates = useEngineUpdates();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [activeNav, setActiveNav] = useState<MainNavTab>("chat");
   const [summaryOpen, setSummaryOpen] = useState(false);
@@ -2827,6 +2833,7 @@ export const App: React.FC = () => {
       )}
       <SettingsPage
         initialSection={settingsSection}
+        engineUpdates={engineUpdates}
         onBack={() => {
           setSettingsOpen(false);
           if (appMode === "friday") setActiveNav("chat");
@@ -2998,6 +3005,13 @@ export const App: React.FC = () => {
 
   return (
     <I18nProvider appLanguage={desktopState.appLanguage || "auto"}>
+    <EngineUpdateNotice
+      updates={engineUpdates}
+      onOpen={() => {
+        setSettingsSection("about");
+        setSettingsOpen(true);
+      }}
+    />
     <AppearanceRuntimeController
       appearance={desktopState.appearance}
       effectiveTheme={effectiveTheme}

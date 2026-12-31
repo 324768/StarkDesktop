@@ -6,6 +6,22 @@ contextBridge.exposeInMainWorld("stark", {
     openApplicationMenu: () => ipcRenderer.invoke("window:application-menu"),
   }),
   getAppInfo: () => ipcRenderer.invoke("app:info"),
+  engineUpdateStatus: () => ipcRenderer.invoke("engine:status"),
+  engineUpdateCheck: () => ipcRenderer.invoke("engine:check"),
+  engineUpdateConfigure: patch => ipcRenderer.invoke("engine:configure", patch),
+  engineUpdateApply: () => ipcRenderer.invoke("engine:apply"),
+  engineUpdateDefer: () => ipcRenderer.invoke("engine:defer"),
+  engineUpdateRollback: () => ipcRenderer.invoke("engine:rollback"),
+  onEngineUpdate: cb => {
+    const handler = (_, state) => cb(state);
+    ipcRenderer.on("engine:changed", handler);
+    return () => ipcRenderer.removeListener("engine:changed", handler);
+  },
+  onOpenEngineUpdates: cb => {
+    const handler = () => cb();
+    ipcRenderer.on("engine:open", handler);
+    return () => ipcRenderer.removeListener("engine:open", handler);
+  },
   runDoctor: () => ipcRenderer.invoke("app:doctor"),
   getState: () => ipcRenderer.invoke("state:get"),
   saveState: (patch) => ipcRenderer.invoke("state:save", patch),

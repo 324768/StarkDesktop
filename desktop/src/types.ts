@@ -1173,6 +1173,23 @@ export interface BackendStatus {
   recentStderr?: string;
 }
 
+export interface EngineUpdateState {
+  phase: "idle" | "checking" | "current" | "available" | "updating" | "staged" | "updated" | "error" | "deferred" | "rolled_back";
+  source: "local" | "team";
+  auto: boolean;
+  desktopVersion: string;
+  engineVersion: string;
+  upstream: string;
+  latest: string;
+  checkedAt: number;
+  message: string;
+  canRollback: boolean;
+  canApply: boolean;
+  localAvailable: boolean;
+  external?: boolean;
+  notice?: { id: string; title: string; body: string };
+}
+
 export interface DirEntry {
   name: string;
   path: string;
@@ -1756,6 +1773,14 @@ declare global {
 
       backendStatus: () => Promise<BackendStatus>;
       backendRestart: () => Promise<BackendStatus>;
+      engineUpdateStatus: () => Promise<EngineUpdateState>;
+      engineUpdateCheck: () => Promise<EngineUpdateState>;
+      engineUpdateConfigure: (patch: Partial<Pick<EngineUpdateState, "auto" | "source">>) => Promise<EngineUpdateState>;
+      engineUpdateApply: () => Promise<EngineUpdateState>;
+      engineUpdateDefer: () => Promise<EngineUpdateState>;
+      engineUpdateRollback: () => Promise<EngineUpdateState>;
+      onEngineUpdate: (cb: (state: EngineUpdateState) => void) => () => void;
+      onOpenEngineUpdates: (cb: () => void) => () => void;
       getCachedModels: () => Promise<ModelOption[]>;
       otherProviderModels: () => Promise<ModelOption[]>;
       switchWorkspaceModel: (input: { providerId: string; modelId: string }) =>

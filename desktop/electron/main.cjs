@@ -55,6 +55,8 @@ if (process.platform === "win32" && !app.isPackaged) {
 }
 
 const { AcpBridge, detectSystemProxyEnv, resolveBackendBinary } = require("./acp-bridge.cjs");
+const { createEngineController } = require("./engine-controller.cjs");
+const DESKTOP_VERSION = require("../package.json").version;
 const gitService = require("./git-service.cjs");
 const { listWorkspaceFiles, readDirEntries, readTextFileSafe } = require("./file-service.cjs");
 const { TerminalService } = require("./terminal-service.cjs");
@@ -119,9 +121,14 @@ const deepSeekBot = new DeepSeekBot({
   broadcast,
 });
 const connectionsService = new ConnectionsService();
+const engineUpdates = createEngineController({
+  repoRoot: REPO_ROOT, stateDir: STATE_DIR, windows, createWindow, desktopVersion: DESKTOP_VERSION,
+  silent: () => readDesktopState().notifications?.sound === "none",
+});
 
 function isLocalBuiltStarkBackend() {
   const bin = resolveBackendBinary(REPO_ROOT);
+  if (engineUpdates.isManaged(bin)) return true;
   return Boolean(
     bin &&
       (bin.includes(`${path.sep}target${path.sep}debug${path.sep}xai-grok-pager`) ||
@@ -1518,6 +1525,7 @@ function setupMenu() {
             label: "S.T.A.R.K.",
             submenu: [
               { role: "about", label: "关于 S.T.A.R.K." },
+              { label: "关于与更新…", click: engineUpdates.open },
               { type: "separator" },
               {
                 label: "新建窗口",
@@ -1566,6 +1574,7 @@ function setupMenu() {
       label: "窗口",
       submenu: [{ role: "minimize" }, { role: "zoom" }, { role: "close" }],
     },
+    ...(!isMac ? [{ label: "帮助", submenu: [{ label: "关于与更新…", click: engineUpdates.open }] }] : []),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -2006,7 +2015,7 @@ function createWindow(queryParams = {}) {
 
   app.setAboutPanelOptions({
     applicationName: "S.T.A.R.K.",
-    applicationVersion: "2.0.0",
+    applicationVersion: DESKTOP_VERSION,
     copyright: `© ${new Date().getFullYear()} ${COMPANY_NAME}`,
     credits: "Powered by S.T.A.R.K. Agent Runtime",
   });
@@ -2074,9 +2083,10 @@ function registerIpc() {
   if (process.platform === "win32") {
     ipcMain.handle("window:application-menu", event => popupApplicationMenu(BrowserWindow.fromWebContents(event.sender)));
   }
+  engineUpdates.register();
   ipcMain.handle("app:info", () => ({
     productName: "S.T.A.R.K.",
-    version: "2.0.0",
+    version: DESKTOP_VERSION,
     companyName: COMPANY_NAME,
     defaultRepoRoot: REPO_ROOT,
     platform: process.platform,
@@ -5514,6 +5524,9 @@ app.whenReady().then(async () => {
   terminalService.on("exit", (payload) => broadcast("terminal:exit", payload));
   connectionsService.on("changed", (state) => broadcast("connections:updated", state));
 
+  // Complete any pending switch before new sessions, remote requests or bots
+  // can access the application. No live conversation is interrupted.
+  await engineUpdates.activate(bridge, () => syncProviderHeaderProxyRoutes());
   registerIpc();
   const bootConnState = connectionsService.getState();
   if (bootConnState.server.autoStart || bootConnState.pairedDevices.length > 0) {
@@ -5537,6 +5550,7 @@ app.whenReady().then(async () => {
   bridge.ensureStarted().catch(() => {
     broadcast("acp:status-changed", bridge.getStatus());
   });
+  engineUpdates.schedule(bridge.binaryPath);
 
   app.on("activate", () => {
     if (windows.size === 0) createWindow();
@@ -5544,6 +5558,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("before-quit", () => {
+  engineUpdates.dispose();
   void usageWorker.shutdown();
   try {
     if (skydiveAutoUpdateTimer) {

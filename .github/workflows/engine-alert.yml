@@ -1,0 +1,42 @@
+name: Notify Stark engine maintainers
+
+on:
+  workflow_call:
+    inputs:
+      review:
+        type: string
+        default: ''
+
+permissions:
+  issues: write
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Notify the owner and reuse open issues
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: '[Stark engine] ${{ github.workflow }} failed'
+          REVIEW: ${{ inputs.review }}
+        run: |
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ -n "$REVIEW" ]; then
+            [[ "$REVIEW" =~ ^[a-f0-9]{40}$ ]]
+            TITLE="[Stark engine] Review Grok Build $REVIEW"
+            link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/dev...sync/grok-build-$REVIEW?expand=1"
+            echo "::warning::请手动创建 PR $link"
+            body="@324768 两个平台和 ACP 测试通过，未能自动创建 PR。请[对比改动并创建发往 dev 的 PR]($link)，审核后选择 Create a merge commit，再关闭此 issue。[检查结果]($url)"
+          else
+            echo "::error::Stark 引擎更新未完成。请查看冲突、构建或发布错误。$url"
+            body="@324768 更新未完成，当前已发布版本不变。请检查本次运行，解决问题后重试并关闭此 issue。$url"
+          fi
+          issue=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" | jq -rs --arg title "$TITLE" \
+            '[.[][] | select(.user.login == "github-actions[bot]" and .title == $title and (.pull_request | not))][0].number // empty')
+          if [ -z "$issue" ]; then
+            gh api --silent -X POST "repos/$GITHUB_REPOSITORY/issues" -f title="$TITLE" -f body="$body"
+          else
+            gh api --silent -X PATCH "repos/$GITHUB_REPOSITORY/issues/$issue" -f body="$body"
+          fi

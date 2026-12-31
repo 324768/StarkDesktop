@@ -1,0 +1,121 @@
+.engine-updates,
+.engine-notice {
+  overflow-wrap: anywhere;
+}
+
+.engine-identity {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin: 22px 0 6px;
+}
+
+.engine-identity > svg {
+  width: 124px;
+  flex: none;
+}
+
+.engine-identity strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.engine-updates .settings-row-line > :first-child {
+  min-width: 0;
+}
+
+.engine-updates :is(.ios-switch, .pill-select):disabled {
+  cursor: default;
+  opacity: .65;
+}
+
+.engine-revision {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: none;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  font: 12px ui-monospace, monospace;
+  color: var(--text-primary);
+}
+
+.engine-revision:hover {
+  text-decoration: underline;
+}
+
+.engine-progress,
+.engine-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border-radius: 14px;
+  padding: 15px;
+  background: var(--bg-surface);
+}
+
+.engine-progress {
+  flex-wrap: wrap;
+  margin: 18px 0 4px;
+}
+
+.engine-progress > svg,
+.engine-notice > svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.engine-progress > [role="status"] {
+  flex: 1 1 205px;
+}
+
+.engine-problem {
+  color: var(--danger-fg);
+  font-size: 12.5px;
+  margin-top: 5px;
+}
+
+.engine-buttons {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-self: center;
+  margin-inline-start: auto;
+}
+
+.engine-progress .btn-secondary {
+  background: var(--bg-elevated);
+}
+
+.engine-notice {
+  position: fixed;
+  z-index: 201;
+  inset-block-start: 52px;
+  inset-inline-end: 18px;
+  max-width: min(378px, 100vw - 36px);
+  box-shadow: var(--shadow-popover);
+  background: var(--bg-elevated);
+  -webkit-app-region: no-drag;
+}
+
+.engine-notice .engine-buttons {
+  margin-top: 10px;
+}
+
+.engine-notice > .icon-btn {
+  flex: none;
+  margin: -4px -5px 0 0;
+}
+
+@media (max-width: 760px) {
+  .engine-identity,
+  .engine-updates .settings-row-line {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .engine-buttons {
+    margin-inline-start: 0;
+  }
+}

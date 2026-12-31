@@ -1,0 +1,111 @@
+name: Release Stark engine
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - SOURCE_REV
+      - 'crates/**'
+      - 'bin/**'
+      - 'prod/**'
+      - 'third_party/**'
+      - '.cargo/**'
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
+      - desktop/electron/engine-signing-public.pem
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Sign and publish after successful tests
+        type: boolean
+        default: false
+
+permissions: {}
+concurrency:
+  group: stark-engine-release
+  cancel-in-progress: false
+
+jobs:
+  source:
+    if: github.repository == '324768/StarkDesktop' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      upstream: ${{ steps.source.outputs.upstream }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Identify the integrated Grok Build revision
+        id: source
+        run: node .github/scripts/engine-source.cjs release
+      - run: node --test .github/scripts/engine.test.cjs
+
+  verify:
+    needs: source
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-engine.yml
+    with:
+      commit: ${{ github.sha }}
+      upload: ${{ github.event_name == 'push' || inputs.publish }}
+
+  publish:
+    needs: [source, verify]
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-latest
+    environment: stark-engine
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      UPSTREAM: ${{ needs.source.outputs.upstream }}
+      TAG: stark-engine-${{ github.sha }}
+    steps:
+      # No downloaded executable runs on the signing runner.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout: |
+            .github/scripts
+            desktop/electron/engine-signing-public.pem
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: stark-engine-darwin-arm64
+          path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: stark-engine-win32-x64.exe
+          path: dist
+      - name: Verify the team keys and sign the raw manifest
+        env:
+          STARK_ENGINE_SIGNING_KEY: ${{ secrets.STARK_ENGINE_SIGNING_KEY }}
+          STARK_ENGINE_PUBLIC_KEY: ${{ vars.STARK_ENGINE_PUBLIC_KEY }}
+        run: node .github/scripts/engine-manifest.cjs
+      - name: Publish both binaries and the signed manifest together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags origin refs/heads/dev
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
+          git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- .github .cargo crates bin prod third_party SOURCE_REV Cargo.toml Cargo.lock rust-toolchain.toml desktop/electron/engine-signing-public.pem
+          existing=$(git ls-remote origin "refs/tags/$TAG")
+          test -z "$existing" || { echo "::error::Release tag already exists. Nothing was replaced."; exit 1; }
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "Stark engine $GITHUB_SHA" --notes "Grok Build https://github.com/xai-org/grok-build/commit/$UPSTREAM · Stark https://github.com/$GITHUB_REPOSITORY/commit/$GITHUB_SHA" \
+            dist/stark-engine-darwin-arm64 dist/stark-engine-win32-x64.exe \
+            dist/stark-engine.json dist/stark-engine.json.sig
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+
+  report:
+    needs: [source, verify, publish]
+    if: failure()
+    permissions:
+      issues: write
+    uses: ./.github/workflows/engine-alert.yml
