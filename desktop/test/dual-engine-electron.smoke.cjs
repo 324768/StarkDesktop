@@ -125,6 +125,13 @@ async function check(home, cwd, requests) {
   };
   try {
     let page = await start();
+    const grok = await page.evaluate(() => window.stark.engineInfo("grok"));
+    assert.ok(grok.running, grok.recentStderr);
+    const target = path.resolve(root, "..", "engines", "grok", "target");
+    const binary = process.platform === "win32" ? "xai-grok-pager.exe" : "xai-grok-pager";
+    const local = ["release", "debug"].map(profile => path.join(target, profile, binary)).find(file => fs.existsSync(file));
+    if (local && !process.env.STARK_BACKEND_BIN?.trim()) assert.equal(grok.binaryPath, local);
+    console.log("Grok ACP ready", grok.binaryPath);
     const status = await page.evaluate(() => window.stark.engineInfo("codex"));
     assert.ok(status.running && !status.error, status.error);
     assert.ok(status.models.length);

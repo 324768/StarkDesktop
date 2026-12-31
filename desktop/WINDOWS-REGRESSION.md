@@ -78,9 +78,10 @@ Windows 源码修复提交为 `32907621`。测试工具链为 Rust 1.94.0 和 pr
 
 脚本为每个检查保存输出和退出码，在完成后生成 `summary.csv`。不指定 `-LogDirectory` 时每次运行使用新的临时目录。实窗测试需要桌面解锁，期间会激活临时表单。真实模型抽查与 Rust 源码测试独立执行。
 
-在仓库根目录配置好 Rust、MSVC 和 protoc 后，先按锁文件取得依赖，再执行工作区检查和三个 Rust 模块的全量库测试。
+配置好 Rust、MSVC 和 protoc 后，从仓库根目录进入 Grok Build 工作区，按锁文件取得依赖，再执行工作区检查和三个 Rust 模块的全量库测试。
 
 ```powershell
+Set-Location .\engines\grok
 cargo check --workspace --locked -j 1
 cargo test --locked --lib --no-fail-fast -p xai-chat-state -p xai-grok-config -p xai-proto-build
 ```

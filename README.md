@@ -16,7 +16,7 @@
 [Contributing](#contributing) ·
 [License](#license)
 
-This repository contains the Rust agent runtime (`xai-grok-pager` / ACP backend) and the Electron + React **S.T.A.R.K. Desktop** client (`desktop/`), maintained by **Shenzhen Doraemon's Pocket Artificial Intelligence Basic Technology Research Co., Ltd.**
+The shared desktop client lives in [`desktop/`](desktop/). Its two local engines have independent Rust workspaces in [`engines/grok/`](engines/grok/) and [`engines/codex/`](engines/codex/).
 
 </div>
 
@@ -32,9 +32,12 @@ This repository contains the Rust agent runtime (`xai-grok-pager` / ACP backend)
 
 Companion desktop features include **Freedive** (voice/text desktop computer-use overlay) and **Mini Companion**.
 
+Run these commands from the `Stark/` checkout to install desktop dependencies, compile the Grok engine, and start the app. The desktop install includes the matching Codex CLI package on supported platforms.
+
 ```sh
-cargo build -p xai-grok-pager-bin
-cd desktop && npm ci && npm start
+npm --prefix desktop ci
+npm --prefix desktop run build:grok
+npm --prefix desktop start
 ```
 
 ### Choosing a chat engine
@@ -47,7 +50,9 @@ Open the **Grok Build** / **Codex CLI** menu next to the plus button in the main
 
 Both engines can edit code. For example, use your Codex CLI configuration to debug, refactor across files, write tests or review a diff. The engines share the project files. Switching does not copy chat history or automatically retry a failed task. The Grok and OpenAI logos in the engine picker and conversation list are from [SVGStack](https://svgstack.com/).
 
-The desktop checks `STARK_CODEX_BIN`, then a release or debug build under `engines/codex/codex-rs/target`, then the project-local optional npm package, then a CLI on `PATH`. The matching official npm package and source are pinned to 0.175.0. The Grok binary override remains `STARK_BACKEND_BIN`.
+Grok Build checks `STARK_BACKEND_BIN` first, then release and debug builds under `engines/grok/target/`. Older checkouts can still use builds under `target/` at the project root. The remaining fallbacks are `~/.grok/bin/grok` and `grok` on `PATH`.
+
+Codex CLI checks `STARK_CODEX_BIN`, then a release or debug build under `engines/codex/codex-rs/target`, then the project-local optional npm package, then a CLI on `PATH`. The matching official npm package and source are pinned to 0.175.0.
 
 To work on the Codex runtime itself, initialize its separate Rust workspace and build the CLI and code-mode host. Restart the desktop after compiling.
 
@@ -60,12 +65,12 @@ Run `npm --prefix desktop run test:engines` for protocol and routing tests. With
 
 ## Building from source
 
-Requirements:
+Run each engine's Cargo commands from its own Rust workspace so that Cargo and rustup read the correct configuration. The desktop build scripts change directories automatically. Grok Build requires the following tools.
 
-- **Rust** — the toolchain is pinned by [`rust-toolchain.toml`](rust-toolchain.toml);
-  `rustup` installs it automatically on first build.
+- **Rust** — `rustup` installs the version pinned in
+  [`rust-toolchain.toml`](engines/grok/rust-toolchain.toml) on first build.
 - **[DotSlash](https://dotslash-cli.com)** — required so hermetic tools under
-  [`bin/`](bin/) (notably [`bin/protoc`](bin/protoc)) can download and run.
+  [`bin/`](engines/grok/bin/) (notably [`bin/protoc`](engines/grok/bin/protoc)) can download and run.
   Install it and ensure `dotslash` is on your `PATH` **before** building:
 
   ```sh
@@ -74,12 +79,13 @@ Requirements:
   /usr/bin/env dotslash --help   # sanity check
   ```
 
-- **protoc** — proto codegen resolves [`bin/protoc`](bin/protoc) via DotSlash,
+- **protoc** — proto codegen resolves [`bin/protoc`](engines/grok/bin/protoc) via DotSlash,
   or falls back to a `protoc` on `PATH` / `$PROTOC`.
 - macOS and Linux are supported build hosts; Windows builds are best-effort
   and not currently tested from this tree.
 
 ```sh
+cd engines/grok
 cargo run -p xai-grok-pager-bin              # build + launch the TUI
 cargo build -p xai-grok-pager-bin --release  # release binary: target/release/xai-grok-pager
 cargo check -p xai-grok-pager-bin            # fast validation
@@ -87,43 +93,51 @@ cargo check -p xai-grok-pager-bin            # fast validation
 
 The Rust runtime binary artifact is named `xai-grok-pager` (launched in ACP
 stdio mode by **S.T.A.R.K. Desktop**, or directly as a TUI). See the
-[authentication guide](crates/codegen/xai-grok-pager/docs/user-guide/02-authentication.md)
+[authentication guide](engines/grok/crates/codegen/xai-grok-pager/docs/user-guide/02-authentication.md)
 for provider and model configuration.
 
 ## Documentation
 
 The user guide ships with the pager crate:
-[`crates/codegen/xai-grok-pager/docs/user-guide/`](crates/codegen/xai-grok-pager/docs/user-guide/)
+[`engines/grok/crates/codegen/xai-grok-pager/docs/user-guide/`](engines/grok/crates/codegen/xai-grok-pager/docs/user-guide/)
 — getting started, keyboard shortcuts, slash commands, configuration, theming,
 MCP servers, skills, plugins, hooks, headless mode, sandboxing, and more.
 
 ## Repository layout
 
+Use `Stark` as the destination directory when cloning. Pass `--recurse-submodules` to also check out the pinned Codex source.
+
+```text
+Stark/
+├── desktop/                     Shared Electron and React application
+└── engines/
+    ├── grok/                    Grok Build workspace
+    └── codex/                   OpenAI Codex Git submodule
+        └── codex-rs/            Codex CLI workspace
+```
+
 | Path | Contents |
 |------|----------|
-| `desktop/` | **S.T.A.R.K. Desktop** native GUI application (Electron + React + TypeScript) |
+| `desktop/electron/` | Grok ACP and Codex app-server adapters, process launch and session routing |
+| `desktop/src/` | Shared React user interface |
+| `engines/grok/crates/codegen/` | Grok Build CLI, TUI, agent runtime, workspace and tools |
+| `engines/grok/crates/common/`, `engines/grok/crates/build/`, `engines/grok/prod/mc/` | Grok runtime and build dependencies |
+| `engines/grok/third_party/` | Vendored Mermaid diagram stack |
 | `engines/codex/` | [OpenAI Codex](https://github.com/openai/codex) source submodule, pinned to `rust-v0.175.0` |
-| `crates/codegen/xai-grok-pager-bin` | Composition-root package; builds the `xai-grok-pager` backend binary |
-| `crates/codegen/xai-grok-pager` | The TUI: scrollback, prompt, modals, rendering |
-| `crates/codegen/xai-grok-shell` | Agent runtime + leader/stdio/headless entry points |
-| `crates/codegen/xai-grok-tools` | Tool implementations (terminal, file edit, search, ...) |
-| `crates/codegen/xai-grok-workspace` | Host filesystem, VCS, execution, checkpoints |
-| `crates/codegen/...` | The rest of the CLI crate closure (config, MCP, markdown, sandbox, ...) |
-| `crates/common/`, `crates/build/`, `prod/mc/` | Small shared leaf crates pulled in by the closure |
-| `third_party/` | Vendored upstream source (Mermaid diagram stack) — see below |
 
 > [!IMPORTANT]
-> The root `Cargo.toml` (workspace members, dependency versions, lints,
+> The Grok workspace manifest `engines/grok/Cargo.toml` (workspace members, dependency versions, lints,
 > profiles) is **generated** — treat it as read-only. Prefer editing per-crate
 > `Cargo.toml` files.
 
 ## Development
 
 ```sh
-cargo check -p <crate>        # always target specific crates; full-workspace builds are slow
+cd engines/grok
+cargo check -p xai-grok-pager-bin
 cargo test -p xai-grok-config # per-crate tests
-cargo clippy -p <crate>       # lint config: clippy.toml at the repo root
-cargo fmt --all               # rustfmt.toml at the repo root
+cargo clippy -p xai-grok-config
+cargo fmt --all
 ```
 
 ## Contributing
@@ -141,7 +155,7 @@ Third-party and vendored code remains under its original licenses. See:
 - [`THIRD-PARTY-NOTICES`](THIRD-PARTY-NOTICES) — crates.io / git dependencies,
   bundled UI themes, and **in-tree source ports** (including openai/codex and
   sst/opencode tool implementations)
-- [`crates/codegen/xai-grok-tools/THIRD_PARTY_NOTICES.md`](crates/codegen/xai-grok-tools/THIRD_PARTY_NOTICES.md)
+- [`engines/grok/crates/codegen/xai-grok-tools/THIRD_PARTY_NOTICES.md`](engines/grok/crates/codegen/xai-grok-tools/THIRD_PARTY_NOTICES.md)
   — crate-local notice for the codex and opencode ports (license texts +
   Apache §4(b) change notice)
-- [`third_party/NOTICE`](third_party/NOTICE) — vendored Mermaid-stack index
+- [`engines/grok/third_party/NOTICE`](engines/grok/third_party/NOTICE) — vendored Mermaid-stack index

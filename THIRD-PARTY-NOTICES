@@ -1,4 +1,5 @@
 THIRD-PARTY NOTICES
+Grok Build source paths in this document are relative to engines/grok/.
 ================================================================================
 PART I — PER-PACKAGE ENTRIES
 ================================================================================
@@ -16657,7 +16658,7 @@ PART I (continued) — IN-TREE SOURCE PORTS
 
 Code adapted from upstream open-source projects into first-party crates (not
 crates.io dependencies and not under third_party/). Paths below are relative
-to this repository root. Ported files have been modified from their originals
+to the Grok Build workspace (engines/grok/). Ported files have been modified from their originals
 (translated between languages where applicable, adapted to this codebase's
 APIs/runtimes, and extended); this section constitutes the prominent notice
 of those changes required by Apache License 2.0 §4(b). Full license texts are

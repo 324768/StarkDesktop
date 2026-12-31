@@ -1,4 +1,5 @@
 /target
+/engines/grok/target/
 **/*.rs.bk
 .DS_Store
 /.idea/
