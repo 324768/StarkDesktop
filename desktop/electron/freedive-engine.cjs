@@ -17,8 +17,16 @@ const keyNames = new Map(Object.entries({
   上: "up", 下: "down", 左: "left", 右: "right",
 }));
 
+// Match complete forms of address only. Never strip words inside a target or typed text.
+const address = /^(?:你好[啊呀]?|您好|在吗|嗨|哈喽|hello|hi|hey|freedive|stark|s\.t\.a\.r\.k\.?)(?:[\s，,。.!！?？:：、]+|$|(?=请|帮我|打开|启动|列出|查看|现在几点|切换到))/i;
+
 function localCommand(text) {
-  const line = text.trim().replace(/^(?:请问|请帮我|请|帮我)\s*/, "");
+  let line = text.trim();
+  for (let i = 0; i < 3 && address.test(line); i++) {
+    line = line.replace(address, "");
+    if (!line) return { op: "greeting" };
+  }
+  line = line.replace(/^(?:请问|请帮我|请|帮我)\s*/, "");
   const ask = line.replace(/[。！!？?]$/, "");
   if (/^(?:现在几点(?:了)?|当前时间|今天几号|今天星期几|日期|时间|time|date)$/i.test(ask)) return { op: "time" };
   if (/^(?:(?:列出|查看|显示|看看)?(?:当前|现在)?(?:所有|全部|有哪些)?窗口(?:列表)?|list windows)$/i.test(ask)) return { op: "windows" };
@@ -77,6 +85,7 @@ async function runInstruction({ text, confirm, log, execute, planner, fallback, 
     if (!await confirm(prompt)) throw new Error("已拒绝，任务停止。");
     check();
   };
+  if (local?.op === "greeting") return "在。";
   if (local?.op === "time") return new Date().toLocaleString("zh-CN", { dateStyle: "full", timeStyle: "medium" });
   if (local?.op === "open") return (await perform(local)).text;
   if (!local && !planner) throw new Error("请先配置对话模型，或使用本地指令，如“打开记事本”“列出窗口”。");
@@ -85,6 +94,45 @@ async function runInstruction({ text, confirm, log, execute, planner, fallback, 
   let controls = [];
   let inspected;
   const steps = [];
+  // Scope each consent to the latest exact result for this target and planner.
+  // First ask before reading. Recheck subsequent reads locally before sharing.
+  const observations = new Map();
+  let recipient;
+  function checkRecipient() {
+    if (recipient && (recipient.planner !== planner || recipient.label !== planner.label)) {
+      throw new Error("模型服务配置已变更，请重新提交任务。");
+    }
+  }
+  async function observe(action, description, field) {
+    recipient ??= { planner, label: planner.label };
+    checkRecipient();
+    const key = JSON.stringify([action.op, action.hwnd, action.title]);
+    const previous = observations.get(key);
+    const permission = "允许把" + description + "发送给 " + planner.label +
+      "？本次任务会重新读取，结果相同时不再询问。";
+    if (!previous) await approve(permission);
+    checkRecipient();
+    const result = await perform(action);
+    const snapshot = structuredClone(result[field]);
+    if (previous && !isDeepStrictEqual(previous, snapshot)) {
+      await approve("内容已变化。" + permission);
+    }
+    observations.set(key, snapshot);
+    return snapshot;
+  }
+  async function plan(input, step) {
+    checkRecipient();
+    const start = Date.now();
+    const stage = input.feedback ? "结果未变，重新分析" : "正在分析第 " + step + " 步";
+    const report = () => log(stage + " · " + Math.floor((Date.now() - start) / 1000) + " 秒");
+    report();
+    const timer = setInterval(report, 1000);
+    try {
+      return await planner.next(input, signal);
+    } finally {
+      clearInterval(timer);
+    }
+  }
   // Polling for a requested change may legitimately need the full step budget.
   const polling = /等待|等候|等到|稍等|等.{0,20}(出现|完成|就绪|加载)|轮询|监控|持续检查|\b(wait|waiting|poll|polling|monitor|until)\b/i.test(text);
   let sameReads = 0;
@@ -104,24 +152,22 @@ async function runInstruction({ text, confirm, log, execute, planner, fallback, 
     check();
     let action = local;
     if (!action) {
-      log("正在分析第 " + (i + 1) + " 步…");
       const input = {
         instruction: text, preferences: String(cfg.customInstructions || "").slice(0, 4000),
         steps: steps.slice(-6),
       };
       if (sameReads === 3) {
         input.feedback = "连续 3 次观察结果没有变化。请利用已有信息判断下一步，无法继续时用 done 说明原因。不要为打破重复而执行无关操作。";
-        log("连续 3 次观察结果相同，正在重新判断下一步…");
       }
       try {
-        action = await planner.next(input, signal);
+        action = await plan(input, i + 1);
       } catch (err) {
         // Don't transfer observations or replay actions when changing providers.
         if (i > 0 || !fallback || err.status !== 429) throw err;
         await approve("当前服务商限流 (HTTP 429)。仅本次把指令及自定义指令发给 DeepSeek 官方接口处理？");
         planner = await fallback();
         check();
-        action = await planner.next(input, signal);
+        action = await plan(input, i + 1);
       }
       check();
     }
@@ -130,17 +176,13 @@ async function runInstruction({ text, confirm, log, execute, planner, fallback, 
     let result;
     if (op === "done" && typeof action.text === "string" && action.text.trim()) return action.text.trim();
     if (op === "windows") {
-      await approve("允许把当前可见窗口的标题列表发送给 " + planner.label + " 以选择窗口？");
-      result = await perform({ op });
-      windows = result.windows;
+      windows = await observe({ op }, "当前可见窗口的标题列表", "windows");
       controls = [];
     } else if (op === "open" && typeof app === "string" && Object.hasOwn(APPS, app)) {
       await approve("打开" + APPS[app][0] + "？");
       result = await perform({ op, app });
     } else if (win && op === "inspect") {
-      await approve("允许把「" + label(win.title) + "」的可见控件名称发送给 " + planner.label + "？");
-      result = await perform({ op, hwnd, title: win.title });
-      controls = result.controls;
+      controls = await observe({ op, hwnd, title: win.title }, "「" + label(win.title) + "」的可见控件名称", "controls");
       inspected = hwnd;
     } else if (win) {
       const control = inspected === hwnd && controls.find(c => c.id === id);
@@ -205,10 +247,10 @@ function createWindowsEngine(adapter = native) {
     if (current) return { ok: false, error: "已有任务正在运行，请先停止。" };
     const status = getStatus();
     if (!status.installed) return { ok: false, error: status.error };
-    if (computerUse?.anyAppControl === false && localCommand(instruction)?.op !== "time") {
+    if (computerUse?.anyAppControl === false && !["time", "greeting"].includes(localCommand(instruction)?.op)) {
       return { ok: false, error: "请在设置 → 电脑操控中开启“任意应用”。" };
     }
-    const task = { onEvent, controller: new AbortController() };
+    const task = { onEvent, controller: new AbortController(), canRestore: true };
     current = task;
     setImmediate(async () => {
       if (current !== task) return;
@@ -223,7 +265,10 @@ function createWindowsEngine(adapter = native) {
           ? await deepSeekPlanner(deepSeekBot) : createPlanner(providerStore, providerProxy);
         const reply = await runInstruction({
           text: instruction, cfg: skydiveCfg, signal: task.controller.signal,
-          execute: adapter.execute,
+          execute: (action, signal) => {
+            if (action.op !== "windows" && action.op !== "inspect") task.canRestore = false;
+            return adapter.execute(action, signal);
+          },
           planner,
           fallback: !useDeepSeek && hasDeepSeek && deepSeekBot ? () => deepSeekPlanner(deepSeekBot) : null,
           log: line => { if (current === task) onEvent({ type: "log", line }); },
@@ -235,7 +280,7 @@ function createWindowsEngine(adapter = native) {
         });
         finish(task, { code: 0, reply });
       } catch (err) {
-        finish(task, { code: 1, errorKind: "runtime", error: err.message || "任务执行失败。" });
+        finish(task, { code: 1, errorKind: task.canRestore ? "planning" : "runtime", error: err.message || "任务执行失败。" });
       }
     });
     return { ok: true };
@@ -245,6 +290,7 @@ function createWindowsEngine(adapter = native) {
       return { ok: false };
     }
     const resolve = current.resolve;
+    if (allow !== true) current.canRestore = false;
     current.resolve = null;
     current.pendingConfirmation = undefined;
     resolve(allow === true);

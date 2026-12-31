@@ -245,7 +245,11 @@ export const App: React.FC = () => {
   fridayTypingRef.current = fridayTyping;
   const [fridayStopNonce, setFridayStopNonce] = useState(0);
   const [voiceToggleNonce, setVoiceToggleNonce] = useState(0);
-  const [pendingPermission, setPendingPermission] = useState<PermissionRequest | null>(null);
+  const [permissionQueue, setPermissionQueue] = useState<PermissionRequest[]>([]);
+  const pendingPermission = permissionQueue[0];
+  const removePermission = useCallback((id: number) => {
+    setPermissionQueue(prev => prev.filter(req => req.rpcId !== id));
+  }, []);
 
   const [sessionStart, setSessionStart] = useState<"idle" | "starting" | "auth">("idle");
   const openAuthSettings = (section: "providers" | "account") => {
@@ -271,6 +275,8 @@ export const App: React.FC = () => {
   const [sessionUsage, setSessionUsage] = useState<any>(null);
 
   const [authInfo, setAuthInfo] = useState<AuthInfo | null>(null);
+  const [authBusy, setAuthBusy] = useState<"login" | "logout" | null>(null);
+  const [authError, setAuthError] = useState("");
   const [backendStatus, setBackendStatus] = useState<BackendStatus | null>(null);
   const [gitStatus, setGitStatus] = useState<GitRepoStatus | null>(null);
   const [projectBranches, setProjectBranches] = useState<Record<string, string>>({});
@@ -487,6 +493,16 @@ export const App: React.FC = () => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2400);
   }, []);
+
+  const respondToPermission = async (rpcId: number, optionId?: string, cancelled?: boolean) => {
+    try {
+      const reply = await window.stark.respondPermission({ rpcId, optionId, cancelled });
+      removePermission(rpcId);
+      if (!reply.ok) showToast("这项请求已失效");
+    } catch {
+      showToast("操作未送达，请重试");
+    }
+  };
 
   const resolveTheme = (mode: ThemeMode): EffectiveTheme => {
     if (mode === "system") {
@@ -1059,10 +1075,11 @@ export const App: React.FC = () => {
       });
     });
 
+    const unsubResolved = window.stark.onPermissionResolved(removePermission);
     const unsubPerm = window.stark.onPermissionRequest((req) => {
       // Main has applied the originating session's mode. A bot may require
       // approval even when the workspace is in full-access mode.
-      setPendingPermission(req);
+      setPermissionQueue(prev => prev.some(item => item.rpcId === req.rpcId) ? prev : [...prev, req]);
       const reqSid = req?.sessionId || activeSessionRef.current || undefined;
       const isFriday = Boolean(reqSid && fridaySessionIdsRef.current.has(reqSid));
       const permTitle =
@@ -1141,7 +1158,10 @@ export const App: React.FC = () => {
         }
       }
     });
-    const unsubStatus = window.stark.onBackendStatus((st) => setBackendStatus(st));
+    const unsubStatus = window.stark.onBackendStatus((st) => {
+      setBackendStatus(st);
+      if (!st.running) setPermissionQueue(prev => prev.filter(req => req.rpcId < 0));
+    });
     const unsubBrowserOpen = window.stark.onBrowserOpenRequest(({ url }) => {
       if (!url) return;
       setRightPane("workspace");
@@ -1342,6 +1362,7 @@ export const App: React.FC = () => {
     return () => {
       unsubNotif();
       unsubPerm();
+      unsubResolved();
       unsubAgentReq?.();
       unsubNotifClick?.();
       unsubStatus();
@@ -1500,7 +1521,6 @@ export const App: React.FC = () => {
       setGitStatus(null);
     }
     setActiveSessionId(null);
-    setPendingPermission(null);
     setContextUsedTokens(0);
     setSessionUsage(null);
     pushHistory(null);
@@ -1956,7 +1976,7 @@ export const App: React.FC = () => {
           }
         }
       }
-      setPendingPermission(null);
+      if (sid) setPermissionQueue(prev => prev.filter(req => req.sessionId !== sid));
       if (activeSessionRef.current === sid) refreshGit(sessionCwd);
       refreshSessions();
     }
@@ -2449,6 +2469,31 @@ export const App: React.FC = () => {
     [resolvedLang]
   );
 
+  async function handleAccount(action: "login" | "logout") {
+    if (authBusy) return;
+    if (action === "login") openAuthSettings("account");
+    setAuthBusy(action);
+    setAuthError("");
+    try {
+      const result = action === "login" ? await window.stark.authStartOAuth() : await window.stark.authLogout();
+      if ("cancelled" in result && result.cancelled) return;
+      setAuthInfo(result);
+      showToast(tr(action === "login" ? "已登录 xAI 账号" : "已退出登录"));
+    } catch (error) {
+      const details = error instanceof Error ? error.message : "";
+      const reason = [
+        "当前引擎不支持浏览器登录，请检查账号配置或使用模型提供商。",
+        "登录超时，请重新登录。",
+        "尚未确认登录，请完成浏览器授权后刷新。",
+      ].find(msg => details.endsWith(msg));
+      const message = reason || (action === "login" ? "登录未完成，请检查网络和默认浏览器后重试。" : "未能退出登录，请刷新后重试。");
+      setAuthError(message);
+      showToast(tr(message));
+    } finally {
+      setAuthBusy(null);
+    }
+  }
+
   const handleToggleManagedPlugin = useCallback(
     async (pluginId: string, enabled: boolean) => {
       const res = await window.stark.togglePlugin(pluginId, enabled);
@@ -2738,7 +2783,14 @@ export const App: React.FC = () => {
         worktrees={worktrees}
         activeCwd={activeCwd}
         sessionUsage={sessionUsage}
-        onRefreshAuth={async () => setAuthInfo(await window.stark.authInfo())}
+        authBusy={authBusy}
+        authError={authError}
+        onLogin={() => handleAccount("login")}
+        onLogout={() => handleAccount("logout")}
+        onRefreshAuth={async () => {
+          setAuthError("");
+          setAuthInfo(await window.stark.authInfo());
+        }}
         onRestartBackend={async () => {
           setBackendStatus(await window.stark.backendRestart());
           setAuthInfo(await window.stark.authInfo());
@@ -3100,11 +3152,9 @@ export const App: React.FC = () => {
             .then((res) => setSkydiveActive(Boolean(res?.active)))
             .catch(() => {});
         }}
-        onLogout={async () => {
-          await window.stark.authLogout();
-          setAuthInfo(await window.stark.authInfo());
-          showToast("已退出登录");
-        }}
+        onLogin={() => handleAccount("login")}
+        onLogout={() => handleAccount("logout")}
+        authBusy={authBusy}
         sidebarBeamEnabled={Boolean(powertoolsEnabled && powertoolsConfig?.sidebarBeam)}
         sidebarDatePrefix={Boolean(powertoolsEnabled && powertoolsConfig?.sidebarDatePrefix)}
         powertoolsEnabled={powertoolsEnabled}
@@ -3158,11 +3208,9 @@ export const App: React.FC = () => {
           {pendingPermission && (
             <div style={{ position: "absolute", left: "20%", right: "5%", bottom: 18, zIndex: 110 }}>
               <PermissionBar
+                key={pendingPermission.rpcId}
                 request={pendingPermission}
-                onRespond={async (rpcId, optionId, cancelled) => {
-                  await window.stark.respondPermission({ rpcId, optionId, cancelled });
-                  setPendingPermission(null);
-                }}
+                onRespond={respondToPermission}
               />
             </div>
           )}
@@ -3529,11 +3577,9 @@ export const App: React.FC = () => {
 
                 {pendingPermission && (
                   <PermissionBar
+                    key={pendingPermission.rpcId}
                     request={pendingPermission}
-                    onRespond={async (rpcId, optionId, cancelled) => {
-                      await window.stark.respondPermission({ rpcId, optionId, cancelled });
-                      setPendingPermission(null);
-                    }}
+                    onRespond={respondToPermission}
                   />
                 )}
 
@@ -3718,7 +3764,7 @@ export const App: React.FC = () => {
                           cancelled: false,
                         })
                         .catch(() => {});
-                      setPendingPermission(null);
+                      removePermission(pendingPermission.rpcId);
                     }
                   }}
                   activeCwd={activeCwd}

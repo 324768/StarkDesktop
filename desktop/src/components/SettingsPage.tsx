@@ -124,6 +124,10 @@ interface SettingsPageProps {
   activeCwd: string;
   sessionUsage: any;
   onRefreshAuth: () => void;
+  authBusy: "login" | "logout" | null;
+  authError: string;
+  onLogin: () => void;
+  onLogout: () => void;
   onRestartBackend: () => void;
   onUnarchiveThread: (sessionId: string) => void;
   onDeleteThread: (sessionId: string) => void;
@@ -169,6 +173,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   activeCwd,
   sessionUsage,
   onRefreshAuth,
+  authBusy,
+  authError,
+  onLogin,
+  onLogout,
   onRestartBackend,
   onUnarchiveThread,
   onDeleteThread,
@@ -364,7 +372,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           {section === "account" && (
             <>
               <h1 className="settings-page-title">{t("账户")}</h1>
-              <p className="settings-page-subtitle">{t("查看你的 S.T.A.R.K. 实时认证与账户详情")}</p>
+              <p className="settings-page-subtitle">
+                {t("这里登录 xAI 账号。DeepSeek 等第三方模型可独立使用。")}{" "}
+                <button className="btn-secondary" onClick={() => setSection("providers")}>{t("模型提供商")}</button>
+              </p>
 
               <div className="settings-subhead">{t("详细信息")}</div>
 
@@ -376,7 +387,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <div style={{ color: "var(--text-secondary)" }}>
                   {authInfo?.firstName
                     ? `${authInfo.firstName}${authInfo.lastName ? ` ${authInfo.lastName}` : ""}`
-                    : t("未登录")}
+                    : "—"}
                 </div>
               </div>
 
@@ -407,37 +418,32 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <div className="settings-row-line">
                 <div>
                   <div className="settings-row-label">{t("登录与退出")}</div>
-                  <div className="settings-row-desc">{t("通过浏览器完成 OAuth 登录或清除当前本地凭证")}</div>
+                  <div className="settings-row-desc" role="status">
+                    {authBusy === "login" ? t("请在默认浏览器完成授权，成功后自动刷新。")
+                      : authInfo?.hasAccount ? t("已登录 xAI 账号") : t("登录 xAI 账号")}
+                  </div>
                 </div>
                 <div style={{ display: "flex", gap: 8 }}>
-                  <button className="btn-secondary" onClick={onRefreshAuth}>
+                  <button className="btn-secondary" disabled={Boolean(authBusy)} onClick={onRefreshAuth}>
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                       <RefreshCw size={13} />
                       {t("刷新")}
                     </span>
                   </button>
-                  <button
-                    className="btn-primary"
-                    onClick={async () => {
-                      try {
-                        await window.stark.authStartOAuth();
-                      } catch (error) {
-                        onShowToast?.(t("无法启动登录程序") + " · " + String(error));
-                      }
-                    }}
-                  >
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                      <LogIn size={13} />
-                      {t("浏览器登录")}
-                    </span>
-                  </button>
-                  {authInfo?.email && (
+                  {authBusy === "login" ? (
+                    <button className="btn-secondary" onClick={() => void window.stark.authCancel()}>{t("取消登录")}</button>
+                  ) : !authInfo?.hasAccount ? (
+                    <button className="btn-primary" onClick={onLogin}>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                        <LogIn size={13} />
+                        {t("浏览器登录")}
+                      </span>
+                    </button>
+                  ) : (
                     <button
                       className="btn-danger-soft"
-                      onClick={async () => {
-                        await window.stark.authLogout();
-                        onRefreshAuth();
-                      }}
+                      disabled={Boolean(authBusy)}
+                      onClick={onLogout}
                     >
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                         <LogOut size={13} />
@@ -447,6 +453,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   )}
                 </div>
               </div>
+              {(authError || authInfo?.error) && (
+                <div role="alert" className="settings-row-desc">{t(authError || "无法读取账号状态，请重试。")}</div>
+              )}
             </>
           )}
 

@@ -159,6 +159,19 @@ test("retry only the pending plan at the same endpoint, as a stream, without rep
   assert.deepEqual(JSON.parse(calls[1].body.messages[1].content).steps, [previous]);
 });
 
+test("the same step budget covers a retry even if the second request ignores abort", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { planner, calls } = fixture((_, n) => n === 1 ? failure(502) : new Promise(() => {}));
+  const pending = assert.rejects(planner.next(input, signal()), /20 秒/);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(500);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(19500);
+  await pending;
+  assert.equal(calls[1].signal.aborted, true);
+});
+
 test("persistent outage is bounded and the next independent request can recover", async () => {
   const { planner, calls } = fixture((_, n) => n === 1 ? failure(503) : n === 2 ? failure(504) : chat(JSON.stringify(ok)));
   await assert.rejects(planner.next(input, signal()), e => e.status === 504 && !/PRIVATE/.test(e.message));

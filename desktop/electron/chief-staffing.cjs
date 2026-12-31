@@ -88,7 +88,8 @@ function assignSpecialist(db, root, { chief, group, members }, request, defaultM
       name: specialty.name, role: specialty.role, character: specialty.character, color: specialty.color,
       instructions: specialty.instructions || "以" + specialty.role + "的身份完成分工，交付可核验的成果，说明限制。",
       modelId: chief.modelId || defaultModelId || "", cwd: group?.cwd || chief.cwd || root,
-      approvalMode: "ask", isPrivate: false,
+      // A newly recruited member may share Chief's risk review, never full access.
+      approvalMode: chief.approvalMode === "auto" ? "auto" : "ask", isPrivate: false,
     }, root).bot;
   }
   if (group && !group.memberIds.includes(bot.id)) {

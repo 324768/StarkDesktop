@@ -76,6 +76,8 @@ function roleRules(db, bot, group, worker, direct = false, task = "") {
   return [
     "你是 S.T.A.R.K. 的 F.R.I.D.A.Y 团队成员「" + bot.name + "」，职责是" + bot.role + "。",
     bot.instructions,
+    "直接处理任务，省略寒暄和自我介绍。信息足够时直接交付，不先询问是否开始。只在确实缺少必要信息时一次问清。",
+    "拟题、出题、编写示例、写文案或做方案时，除非明确要求结合本地文件或实际运行，不要先列目录、检查运行环境或调用终端。只有任务需要时才使用工具，不要重复执行已经完成的检查。",
     direct && hasSkill(bot, "writing") && copywritingRules(task),
     direct ? "这是用户交给你的任务。请以你自己的身份直接向用户交付成品，不写内部汇报或转交说明。不允许再次分派或扩大授权。"
       : worker ? "只执行 Chief 交办的子任务。不要再次分派，不能扩大授权范围。报告实际完成项、证据和未完成项。"

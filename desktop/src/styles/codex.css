@@ -5784,6 +5784,8 @@ body.mini-companion-body #root {
 }
 
 .permission-preview {
+  overflow-wrap: anywhere;
+  user-select: text;
   font-family: "SF Mono", ui-monospace, monospace;
   font-size: 12px;
   background: var(--bg-code);

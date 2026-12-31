@@ -234,6 +234,37 @@ test("cancellation during role restoration prevents a delayed DeepSeek prompt", 
   assert.deepEqual(calls().map(([m]) => m), ["session/new", "session/set_config_option", "session/load"]);
 });
 
+test("auto mode survives DeepSeek model selection and leaves risk decisions to the backend", async t => {
+  const { bot, calls, events } = fixture(t);
+  await bot.start({ approvalMode: "auto" });
+  await bot.send({ ...message, approvalMode: "auto" });
+  const meta = calls().filter(([method]) => ["session/new", "session/load"].includes(method)).map(([, p]) => p._meta);
+  assert.equal(meta.length, 2);
+  for (const m of meta) {
+    assert.equal(m.autoMode, true);
+    assert.ok(!m.yoloMode);
+    assert.match(m.systemPromptOverride, /do not greet/i);
+  }
+  bot.acp.emit("permission-request", { rpcId: 6, sessionId: "one", options: [{ kind: "allow_once" }] });
+  assert.equal(events.at(-1).channel, "acp:permission-request");
+  assert.ok(events.at(-1).payload.botSession);
+});
+
+test("repeated bot permission events and cancellation never hide another member's request", async t => {
+  const { bot, events } = fixture(t);
+  for (const [rpcId, sessionId] of [[5, "one"], [5, "one"], [6, "two"]]) {
+    bot.acp.emit("permission-request", { rpcId, sessionId });
+  }
+  assert.equal(events.length, 2);
+  const [a, b] = events.map(event => event.payload.rpcId);
+  await bot.cancel("dsbot:one");
+  assert.deepEqual(events.at(-1), { channel: "acp:permission-resolved", payload: a });
+  assert.equal(bot.respond({ rpcId: a, optionId: "allow" }), false);
+  bot.acp.emit("exit");
+  assert.deepEqual(events.at(-1), { channel: "acp:permission-resolved", payload: b });
+  assert.equal(events.length, 4);
+});
+
 test("only known bot sessions can cancel and permission responses stay on the bot bridge", async (t) => {
   const { bot, events } = fixture(t);
   const notify = t.mock.method(bot.acp, "notify", async () => {});
@@ -254,6 +285,7 @@ test("only known bot sessions can cancel and permission responses stay on the bo
   assert.ok(a < 0 && b < 0 && a !== b);
   assert.equal(bot.respond({ rpcId: 7, optionId: "allow" }), false);
   assert.equal(bot.respond({ rpcId: b, cancelled: true }), true);
+  assert.deepEqual(events.at(-1), { channel: "acp:permission-resolved", payload: b });
   assert.equal(bot.respond({ rpcId: b, optionId: "allow" }), false);
   assert.deepEqual(reply.mock.calls.map(c => c.arguments), [[8, undefined, true]]);
   bot.acp.emit("agent-request", { rpcId: 9 });

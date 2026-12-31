@@ -22,7 +22,7 @@ const fs = require("fs");
 const http = require("http");
 const os = require("os");
 const path = require("path");
-const { once } = require("events");
+const { createAccountAuth } = require("./account-auth.cjs");
 const DESKTOP_ROOT = path.resolve(__dirname, "..");
 const REPO_ROOT = path.resolve(DESKTOP_ROOT, "..");
 const windows = new Set();
@@ -3240,11 +3240,12 @@ function registerIpc() {
 
   ipcMain.handle("acp:cached-models", () => readCachedModels());
 
+  const account = createAccountAuth(bridge);
   ipcMain.handle("acp:auth-info", async () => {
     try {
-      return await bridge.request("_x.ai/auth/info", {});
-    } catch (e) {
-      return { error: e.message };
+      return await account.info();
+    } catch {
+      return { error: "无法读取账号状态，请重试。" };
     }
   });
 
@@ -3252,17 +3253,9 @@ function registerIpc() {
     bridge.request("_x.ai/setApiKey", { key: key || "" })
   );
 
-  ipcMain.handle("acp:auth-logout", () => bridge.request("_x.ai/auth/logout", {}));
-
-  ipcMain.handle("acp:auth-start-oauth", async () => {
-    const env = detectSystemProxyEnv();
-    const login = spawn(bridge.binaryPath, ["login"], {
-      cwd: REPO_ROOT, env, detached: true, stdio: "ignore", windowsHide: true,
-    });
-    await once(login, "spawn");
-    login.unref();
-    return { started: true };
-  });
+  ipcMain.handle("acp:auth-logout", () => account.logout());
+  ipcMain.handle("acp:auth-start-oauth", () => account.signIn());
+  ipcMain.handle("acp:auth-cancel", () => account.cancel());
 
   ipcMain.handle("acp:list-sessions", async (_, limit = 60) => {
     const hidden = botService.botSessionIds();
@@ -3465,6 +3458,7 @@ function registerIpc() {
   ipcMain.handle("acp:respond-permission", (_, opts = {}) => {
     if (opts.rpcId < 0) return { ok: deepSeekBot.respond(opts) };
     bridge.respondPermission(opts.rpcId, opts.optionId, opts.cancelled);
+    broadcast("acp:permission-resolved", opts.rpcId);
     connectionsService.notifyPermissionResolved(opts.rpcId);
     return { ok: true };
   });
@@ -4382,6 +4376,7 @@ function registerIpc() {
     },
     respondPermission: async (opts = {}) => {
       bridge.respondPermission(opts.rpcId, opts.optionId, opts.cancelled);
+      broadcast("acp:permission-resolved", opts.rpcId);
       return { ok: true };
     },
     getGitStatus: async (cwd) => gitService.getStatus(cwd || REPO_ROOT),

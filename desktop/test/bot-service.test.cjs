@@ -54,6 +54,25 @@ test("switching the bot provider resets its own sessions while keeping history a
   assert.equal(back.bot.acpSessionId, null);
 });
 
+test("changing approval mode drops only that member's cached sessions and preserves messages", t => {
+  const { service, home } = fixture(t);
+  const id = "deepseek-bot";
+  service.saveBot({ id, approvalMode: "auto" }, home);
+  service.saveBot({ id, acpSessionId: "dsbot:dm" }, home);
+  const { group } = service.saveGroup({ name: "Market", memberIds: ["chief", id] }, home);
+  const sessions = { chief: "kept", [id]: "dsbot:group" };
+  service.saveGroup({ id: group.id, sessionByBot: sessions }, home);
+  service.appendChatMessage("bot", id, { role: "user", text: "old" });
+  const same = service.saveBot({ id, approvalMode: "auto" }, home);
+  assert.equal(same.bot.acpSessionId, "dsbot:dm");
+  assert.deepEqual(same.team.groups[0].sessionByBot, sessions);
+  const switched = service.saveBot({ id, approvalMode: "ask" }, home);
+  assert.equal(switched.bot.acpSessionId, null);
+  assert.deepEqual(switched.team.groups[0].sessionByBot, { chief: "kept" });
+  assert.equal(switched.bot.partNumber, same.bot.partNumber);
+  assert.equal(service.readChatLedger("bot", id).at(-1).text, "old");
+});
+
 test("new teams get a separate DeepSeek Bot, edits and explicit deletion survive reload", (t) => {
   const { service, home } = fixture(t);
   const first = service.readTeam(home);

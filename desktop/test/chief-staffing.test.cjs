@@ -51,6 +51,19 @@ test("a request for a writer works even with only Chief, creates once and routes
   assert.equal(reply.text, "Evidence");
 });
 
+test("Chief can recruit in automatic mode without changing a member's explicit approval policy", async t => {
+  const f = fixture(t);
+  f.db.saveBot({ id: "chief", approvalMode: "auto" });
+  const { staffedBotId } = await f.run("帮我招聘一个代码高手");
+  assert.equal(f.roster().find(b => b.id === staffedBotId).approvalMode, "auto");
+  await f.run("写一个 Python 函数");
+  assert.equal(f.turns[0].approvalMode, "auto");
+  assert.match(f.turns[0].rules, /不要.*检查.*环境/);
+  f.db.saveBot({ id: staffedBotId, approvalMode: "ask" });
+  await f.run("帮我招聘一个代码高手");
+  assert.equal(f.roster().find(b => b.id === staffedBotId).approvalMode, "ask");
+});
+
 test("招聘一个代码高手 is a local team action, including repeated and equivalent requests", async t => {
   const f = fixture(t);
   const first = await f.run("帮我招聘一个代码高手");

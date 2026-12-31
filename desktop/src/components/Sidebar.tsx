@@ -170,6 +170,8 @@ interface SidebarProps {
   skydiveActive?: boolean;
   onToggleSkydive?: () => void;
   onLogout: () => void;
+  onLogin: () => void;
+  authBusy: "login" | "logout" | null;
   sidebarBeamEnabled?: boolean;
   sidebarDatePrefix?: boolean;
   powertoolsEnabled?: boolean;
@@ -237,6 +239,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   skydiveActive = false,
   onToggleSkydive,
   onLogout,
+  onLogin,
+  authBusy,
   sidebarBeamEnabled = false,
   sidebarDatePrefix = false,
   powertoolsEnabled = false,
@@ -1768,7 +1772,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <ChevronRight size={14} style={{ color: "var(--text-muted)" }} />
             </button>
 
-            <div
+            <button
+              type="button"
+              className="menu-item"
+              onClick={() => {
+                setAccountOpen(false);
+                if (authInfo?.hasAccount || authBusy || !backendStatus?.running || authInfo?.error) onOpenSettings("account");
+                else onLogin();
+              }}
               style={{
                 padding: "2px 10px 8px",
                 fontSize: 12.5,
@@ -1778,8 +1789,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 whiteSpace: "nowrap",
               }}
             >
-              {authInfo?.email || (backendStatus?.running ? t("本地未登录") : t("引擎离线"))}
-            </div>
+              {authBusy === "login" ? t("等待浏览器授权") : !backendStatus?.running ? t("引擎离线")
+                : authInfo?.error ? t("查看账号状态")
+                : authInfo?.hasAccount ? (authInfo.email || authInfo.firstName || t("已登录 xAI 账号"))
+                : t("登录 xAI 账号")}
+            </button>
 
             <div className="menu-divider" />
 
@@ -1867,18 +1881,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <ChevronRight size={14} style={{ color: "var(--text-muted)" }} />
             </button>
 
-            <button
-              className="menu-item"
-              onClick={() => {
-                setAccountOpen(false);
-                onLogout();
-              }}
-            >
-              <span className="menu-item-left">
-                <LogOut size={15} />
-                <span>{t("退出登录")}</span>
-              </span>
-            </button>
+            {authInfo?.hasAccount && (
+              <button
+                className="menu-item"
+                disabled={Boolean(authBusy)}
+                onClick={() => {
+                  setAccountOpen(false);
+                  onLogout();
+                }}
+              >
+                <span className="menu-item-left">
+                  <LogOut size={15} />
+                  <span>{t("退出登录")}</span>
+                </span>
+              </button>
+            )}
           </div>
         )}
 

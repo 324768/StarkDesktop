@@ -118,6 +118,7 @@ contextBridge.exposeInMainWorld("stark", {
   authSetApiKey: (key) => ipcRenderer.invoke("acp:auth-set-api-key", key),
   authLogout: () => ipcRenderer.invoke("acp:auth-logout"),
   authStartOAuth: () => ipcRenderer.invoke("acp:auth-start-oauth"),
+  authCancel: () => ipcRenderer.invoke("acp:auth-cancel"),
   listSessions: (limit) => ipcRenderer.invoke("acp:list-sessions", limit),
   deleteSession: (sessionId) => ipcRenderer.invoke("acp:delete-session", sessionId),
   getSessionInfo: (sessionId) => ipcRenderer.invoke("acp:session-info", sessionId),
@@ -304,6 +305,11 @@ contextBridge.exposeInMainWorld("stark", {
     const handler = (_, payload) => cb(payload);
     ipcRenderer.on("acp:permission-request", handler);
     return () => ipcRenderer.removeListener("acp:permission-request", handler);
+  },
+  onPermissionResolved: (cb) => {
+    const handler = (_, id) => cb(id);
+    ipcRenderer.on("acp:permission-resolved", handler);
+    return () => ipcRenderer.removeListener("acp:permission-resolved", handler);
   },
   onAgentRequest: (cb) => {
     const handler = (_, payload) => cb(payload);

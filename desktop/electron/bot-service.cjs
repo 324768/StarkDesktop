@@ -179,9 +179,12 @@ function saveBot(input, defaultCwd) {
     // never be reused, including in groups that contain this member.
     const changedProvider = prev.id !== "deepseek-bot" &&
       (prev.modelId === "deepseek-flash") !== (updated.modelId === "deepseek-flash");
-    if (changedProvider) {
+    // A loaded ACP session can retain its previous approval policy even
+    // after a mode change. Start fresh for this bot in both DMs and groups.
+    const changedApproval = (prev.approvalMode || "ask") !== (updated.approvalMode || "ask");
+    if (changedProvider || changedApproval) {
       updated.acpSessionId = null;
-      updated.partNumber = (prev.partNumber || 1) + 1;
+      if (changedProvider) updated.partNumber = (prev.partNumber || 1) + 1;
       for (const group of team.groups) {
         if (group.sessionByBot) delete group.sessionByBot[prev.id];
       }

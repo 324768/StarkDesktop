@@ -1592,7 +1592,7 @@ export const StarkBotView: React.FC<StarkBotViewProps> = ({
               }}
             >
               <option value="ask">请求批准</option>
-              <option value="auto">帮我批准</option>
+              <option value="auto">智能审批</option>
               <option value="full">完全访问权限</option>
             </select>
 

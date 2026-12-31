@@ -97,6 +97,22 @@ test("start guard, Chinese IME, failed startup and next instruction", {}, async 
   assert.equal(await count(p, "start"), 3);
 });
 
+test("only a pre-action failure restores the draft, without replay", {}, async p => {
+  await start(p);
+  await emit(p, { type: "log", line: "正在分析第 1 步 · 9 秒" });
+  await p.getByText("正在分析第 1 步 · 9 秒").waitFor();
+  await emit(p, { type: "exit", code: 1, error: "超时", errorKind: "planning" });
+  await input(p).waitFor();
+  assert.equal(await input(p).inputValue(), "打开记事本");
+  assert.equal(await count(p, "start"), 1);
+  await input(p).press("Enter");
+  await button(p, "停止任务").waitFor();
+  await emit(p, { type: "exit", code: 1, error: "执行失败", errorKind: "runtime" });
+  await input(p).waitFor();
+  assert.equal(await input(p).inputValue(), "");
+  assert.equal(await count(p, "start"), 2);
+});
+
 test("a double click on send does not immediately stop the task", {}, async p => {
   await input(p).fill("打开记事本");
   await button(p, "发送").dblclick({ delay: 15 });

@@ -55,6 +55,7 @@ class DeepSeekBot {
     this.root = root;
     this.home = home;
     this.storage = storage;
+    this.broadcast = broadcast;
     this.readStore = readStore;
     this.fetchImpl = fetchImpl;
     this.acp = new AcpBridge(root, { grokHome: home });
@@ -63,24 +64,37 @@ class DeepSeekBot {
     this.replaying = new Set();
     this.pending = new Map();
     this.nextPermission = -1;
-    this.acp.on("exit", () => { this.loaded.clear(); this.pending.clear(); });
+    this.acp.on("exit", () => { this.loaded.clear(); this.clearPermissions(); });
     this.acp.on("notification", ({ method, params }) => {
       const sid = params?.sessionId;
       if (method !== "session/update" || !sid || this.replaying.has(sid)) return;
-      broadcast("acp:notification", { method, params: { ...params, sessionId: prefix + sid } });
+      this.broadcast("acp:notification", { method, params: { ...params, sessionId: prefix + sid } });
     });
     this.acp.on("permission-request", (request) => {
+      for (const pending of this.pending.values()) {
+        if (pending.backendId === request.rpcId && pending.sid === request.sessionId) return;
+      }
       const rpcId = this.nextPermission--;
-      this.pending.set(rpcId, request.rpcId);
-      broadcast("acp:permission-request", { ...request, sessionId: prefix + request.sessionId, rpcId, botSession: true });
+      this.pending.set(rpcId, { backendId: request.rpcId, sid: request.sessionId });
+      this.broadcast("acp:permission-request", { ...request, sessionId: prefix + request.sessionId, rpcId, botSession: true });
     });
     this.acp.on("agent-request", ({ rpcId }) => this.acp.respondAgentRequest(rpcId, null, "Unsupported request"));
   }
 
+  clearPermissions(sid) {
+    for (const [id, request] of this.pending) {
+      if (sid !== undefined && sid !== request.sid) continue;
+      this.pending.delete(id);
+      this.broadcast("acp:permission-resolved", id);
+    }
+  }
+
   respond({ rpcId, optionId, cancelled }) {
-    if (!this.pending.has(rpcId)) return false;
-    this.acp.respondPermission(this.pending.get(rpcId), optionId, cancelled);
+    const pending = this.pending.get(rpcId);
+    if (!pending) return false;
+    this.acp.respondPermission(pending.backendId, optionId, cancelled);
     this.pending.delete(rpcId);
+    this.broadcast("acp:permission-resolved", rpcId);
     return true;
   }
 
@@ -163,18 +177,24 @@ class DeepSeekBot {
     const restoredModel = await restore();
     if (restoredModel && restoredModel !== modelId) throw new Error("恢复后 DeepSeek 模型已变更，本条消息未发送。");
     opts.signal?.throwIfAborted();
-    return this.acp.request("session/prompt", {
-      sessionId: sid, prompt: [{ type: "text", text: opts.text }],
-    }, 30 * 60 * 1000);
+    try {
+      return await this.acp.request("session/prompt", {
+        sessionId: sid, prompt: [{ type: "text", text: opts.text }],
+      }, 30 * 60 * 1000);
+    } finally {
+      this.clearPermissions(sid);
+    }
   }
 
   async cancel(id) {
     if (!isBotSession(id)) return;
     const sessionId = id.slice(prefix.length);
     if (this.loaded.has(sessionId)) await this.acp.notify("session/cancel", { sessionId });
+    this.clearPermissions(sessionId);
   }
 
   shutdown() {
+    this.clearPermissions();
     this.acp.shutdown();
     this.proxy.stop();
     this.ready = null;

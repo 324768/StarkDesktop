@@ -59,8 +59,10 @@ const WindowsOverlay: React.FC<{ engine: FreefallEngineStatus }> = ({ engine }) 
   const closingRef = useRef(false);
   const composing = useRef(false);
   const lastReply = useRef("");
+  const submittedDraft = useRef("");
 
   const finish = useCallback((result: WindowsNotice | null) => {
+    submittedDraft.current = "";
     runRef.current = null;
     pendingRef.current = null;
     answeredId.current = undefined;
@@ -114,6 +116,7 @@ const WindowsOverlay: React.FC<{ engine: FreefallEngineStatus }> = ({ engine }) 
       if (!runRef.current) return;
       if (event.type === "exit") {
         const failed = event.errorKind !== "cancelled" && Boolean(event.error || event.code);
+        if (failed && event.errorKind === "planning") setDraft(submittedDraft.current);
         const message = event.error || (failed ? "执行失败" : event.reply || event.summary || lastReply.current);
         finish({ kind: failed ? "error" : "reply", text: message || "已完成" });
       } else if (event.type === "confirm" && event.prompt) {
@@ -157,6 +160,7 @@ const WindowsOverlay: React.FC<{ engine: FreefallEngineStatus }> = ({ engine }) 
     if (!text || runRef.current || closingRef.current || composing.current) return;
     const run = Symbol();
     runRef.current = run;
+    submittedDraft.current = draft;
     lastReply.current = "";
     setProgress("正在执行…");
     setNotice(null);
@@ -164,7 +168,7 @@ const WindowsOverlay: React.FC<{ engine: FreefallEngineStatus }> = ({ engine }) 
     const result = await window.stark.skydiveRunTask(text).catch(() => null);
     if (run === runRef.current && !result?.ok) {
       finish({ kind: "error", text: result?.error || "无法启动任务，请重试。" });
-      setDraft(text);
+      setDraft(draft);
     }
   };
 

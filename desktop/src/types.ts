@@ -797,6 +797,7 @@ export interface AutomationTask {
 }
 
 export interface AuthInfo {
+  hasAccount?: boolean;
   methodId?: string;
   email?: string;
   firstName?: string;
@@ -1741,8 +1742,9 @@ declare global {
       getCachedModels: () => Promise<ModelOption[]>;
       authInfo: () => Promise<AuthInfo>;
       authSetApiKey: (key: string) => Promise<any>;
-      authLogout: () => Promise<any>;
-      authStartOAuth: () => Promise<{ started: boolean }>;
+      authLogout: () => Promise<AuthInfo>;
+      authStartOAuth: () => Promise<AuthInfo & { cancelled?: boolean }>;
+      authCancel: () => Promise<void>;
       listSessions: (limit?: number) => Promise<any[]>;
       deleteSession: (sessionId: string) => Promise<{ ok: boolean; error?: string }>;
       getSessionInfo: (sessionId: string) => Promise<any>;
@@ -2048,6 +2050,7 @@ declare global {
 
       onAcpNotification: (cb: (payload: { method: string; params: any }) => void) => () => void;
       onPermissionRequest: (cb: (payload: PermissionRequest) => void) => () => void;
+      onPermissionResolved: (cb: (rpcId: number) => void) => () => void;
       onAgentRequest: (cb: (payload: { rpcId: number; method: string; params?: any }) => void) => () => void;
       onNotificationClicked: (cb: (payload: DesktopNotificationClickPayload) => void) => () => void;
       onBackendStatus: (cb: (payload: BackendStatus) => void) => () => void;

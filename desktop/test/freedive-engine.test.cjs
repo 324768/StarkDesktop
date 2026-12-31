@@ -57,6 +57,23 @@ test("short Chinese questions, keys and scrolling stay local with explicit targe
   assert.equal(localCommand("在记事本输入“你好，然后按回车”").text, "“你好，然后按回车”");
 });
 
+test("optional greetings never send a greeting or a built-in request to a model", async () => {
+  const { options, calls, requests, prompts } = fixture();
+  for (const text of ["你好！", "在吗？", "hi Freedive", "Stark，你好", "S.T.A.R.K."]) {
+    assert.equal(await runInstruction({ ...options, text }), "在。");
+  }
+  assert.match(await runInstruction({ ...options, text: "嗨，Freedive！请问现在几点了？" }), /\d+:\d+/);
+  assert.equal(await runInstruction({ ...options, text: "你好帮我打开记事本" }), "OK");
+  assert.equal(await runInstruction({ ...options, text: "Stark，请在记事本中输入 你好！" }), "OK");
+  assert.equal(calls.at(-1).text, "你好！");
+  assert.deepEqual(calls.map(a => a.op), ["open", "windows", "type"]);
+  assert.equal(requests.length, 0);
+  assert.equal(prompts.length, 1);
+  for (const text of ["你好，不要打开记事本", "Freedive Desktop", "history", "你好像不对", "hiopen notepad", "你好，打开记事本并输入文字"]) {
+    assert.equal(localCommand(text), null);
+  }
+});
+
 test("an ambiguous target is never used", async () => {
   const { options } = fixture();
   options.execute = async () => ({ windows: [win, { hwnd: "25", title: "示例 - 记事本" }] });
@@ -91,7 +108,8 @@ test("identical desktop observations get a chance to replan before the 12-step l
     ]);
     await assert.rejects(runInstruction(options), /连续.*4.*没有变化/);
     assert.equal(calls.length, setup.length + 4);
-    assert.equal(prompts.length, calls.length);
+    assert.equal(prompts.length, setup.length + 1);
+    assert.match(prompts.at(-1), /本次任务.*相同/);
     assert.equal(requests.length, calls.length);
     assert.equal(requests.filter(r => r.feedback).length, 1);
     assert.match(requests.at(-1).feedback, /3.*没有变化/);
@@ -129,8 +147,76 @@ test("slow loads, different windows and intervening actions start a fresh observ
   };
   assert.equal(await runInstruction(options), "完成");
   assert.equal(calls.filter(op => op === "click").length, 1);
-  assert.equal(prompts.length, calls.length);
+  assert.equal(prompts.length, 5); // Windows, first target, changed content, second target, click.
   assert.deepEqual(requests.flatMap((r, i) => r.feedback ? [i] : []), [4]);
+});
+
+test("changed results require approval before sharing and identical writes always ask", async () => {
+  for (const op of ["windows", "inspect"]) {
+    const read = op === "windows" ? { op } : { op, hwnd: win.hwnd };
+    const setup = op === "windows" ? [] : [{ op: "windows" }];
+    const { options, requests } = fixture([...setup, read, read, read, { op: "done", text: "no" }]);
+    let count = 0, confirmed = 0;
+    options.execute = async action => {
+      const changed = action.op === op && ++count === 3;
+      return action.op === "windows" ? { windows: [changed ? { ...win, title: "private" } : win] } :
+        { controls: [changed ? { ...control, name: "private" } : control] };
+    };
+    options.confirm = async prompt => {
+      confirmed++;
+      return !prompt.includes("已变化");
+    };
+    await assert.rejects(runInstruction(options), /拒绝/);
+    assert.equal(confirmed, setup.length + 2);
+    assert.equal(JSON.stringify(requests).includes("private"), false);
+  }
+  const type = { op: "type", hwnd: win.hwnd, text: "X" };
+  const f = fixture([{ op: "windows" }, type, type, { op: "done", text: "完成" }]);
+  await runInstruction(f.options);
+  assert.equal(f.prompts.filter(p => p.includes("输入以下文字")).length, 2);
+});
+
+test("read permission stays within one task, target window and provider", async () => {
+  const windows = { op: "windows" };
+  const inspect = { op: "inspect", hwnd: win.hwnd };
+  const done = { op: "done", text: "完成" };
+  const { options, prompts } = fixture([windows, inspect, windows, inspect, done, windows, inspect, done]);
+  let n = 0;
+  options.execute = async action => action.op === "windows"
+    ? { windows: [{ ...win, title: n++ ? "新标题" : win.title }] }
+    : { controls: [control] };
+  await runInstruction(options);
+  assert.equal(prompts.length, 4);
+  assert.match(prompts[2], /已变化/);
+  assert.match(prompts[3], /新标题/);
+  await runInstruction(options);
+  assert.equal(prompts.length, 6);
+
+  const rotated = fixture([windows, windows, done]);
+  rotated.options.execute = async () => {
+    rotated.options.planner.label = "另一个服务";
+    return { windows: [win] };
+  };
+  await assert.rejects(runInstruction(rotated.options), /服务配置已变更/);
+  assert.equal(rotated.prompts.length, 1);
+  assert.equal(rotated.requests.length, 1);
+});
+
+test("the elapsed time updates only while waiting for a plan", async t => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"] });
+  let resolve;
+  const { options } = fixture();
+  const logs = [];
+  options.log = text => logs.push(text);
+  options.planner.next = () => new Promise(done => { resolve = done; });
+  const pending = runInstruction(options);
+  t.mock.timers.tick(2000);
+  assert.match(logs.at(-1), /第 1 步 · 2 秒/);
+  resolve({ op: "done", text: "好" });
+  await pending;
+  const count = logs.length;
+  t.mock.timers.tick(2000);
+  assert.equal(logs.length, count);
 });
 
 test("explicit polling can wait for a slow target within the original step budget", async () => {
@@ -142,6 +228,7 @@ test("explicit polling can wait for a slow target within the original step budge
   const polling = fixture(reads);
   await assert.rejects(runInstruction({ ...polling.options, text: "Wait for the download" }), /12 步/);
   assert.equal(polling.calls.length, 12);
+  assert.equal(polling.prompts.length, 1);
 });
 
 test("a refusal blocks querying titles, reusing a stale confirmation, and input", async () => {
@@ -199,6 +286,26 @@ test("50 consecutive approvals, cancellations and refusals cannot authorize a la
   }
 });
 
+test("explicit rejection and failed writes never offer draft restoration", async () => {
+  const engine = createWindowsEngine({
+    isAvailable: () => true,
+    execute: async ({ op }) => {
+      if (op === "windows") return { windows: [win] };
+      throw new Error("write outcome unknown");
+    },
+  });
+  for (const allow of [false, true]) {
+    const events = [];
+    const result = engine.runTask({ text: "在记事本输入 X", onEvent: e => events.push(e) });
+    assert.equal(result.ok, true);
+    await tick();
+    assert.equal(engine.respondConfirm(allow, events.at(-1).confirmationId).ok, true);
+    await tick();
+    assert.equal(events.at(-1).errorKind, "runtime");
+    assert.match(events.at(-1).error, allow ? /unknown/ : /拒绝/);
+  }
+});
+
 test("an unavailable explicit DeepSeek selection never falls through to an unrelated provider", async () => {
   const engine = createWindowsEngine({ isAvailable: () => true });
   const events = [];
@@ -206,6 +313,7 @@ test("an unavailable explicit DeepSeek selection never falls through to an unrel
     onEvent: e => events.push(e) });
   await tick();
   assert.match(events.at(-1).error, /DeepSeek/);
+  assert.equal(events.at(-1).errorKind, "planning");
 });
 
 test("switch providers on rate limit only with consent and before observing the desktop", async () => {

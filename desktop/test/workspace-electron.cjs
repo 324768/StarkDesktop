@@ -51,6 +51,52 @@ module.exports = async function checkWorkspace({ app, page, fixture, cwd, home }
   }), ["粘贴 A", "粘贴 B"]);
   console.log("Local quota, plugin catalog, memory isolation, PowerTools, pastes and disabled automation persistence passed");
 
+  // Simulate ACP account results in this temporary client. No browser or
+  // actual sign-in/logout call may leave the fixture.
+  await app.evaluate(({ app }) => {
+    const local = process.getBuiltinModule("module").createRequire(app.getAppPath() + "/package.json");
+    const { AcpBridge } = local("./electron/acp-bridge.cjs");
+    const original = AcpBridge.prototype.request;
+    let pending;
+    let profile = { methodId: "xai.api_key" };
+    AcpBridge.prototype.request = function (method, args, timeout) {
+      if (method === "_x.ai/auth/info") return Promise.resolve(profile);
+      if (method === "authenticate") {
+        if (!args._meta.use_oauth) throw Error("browser flow not selected");
+        return new Promise((resolve, reject) => {
+          pending = reject;
+          globalThis.finishMockSignIn = () => {
+            profile = { email: "fixture@example.invalid", methodId: "grok.com" };
+            resolve({});
+          };
+        });
+      }
+      if (method === "_x.ai/auth/cancel") {
+        pending(Error("cancelled"));
+        return Promise.resolve({});
+      }
+      if (method === "_x.ai/auth/logout") {
+        profile = {};
+        return Promise.resolve({ ok: true });
+      }
+      return original.call(this, method, args, timeout);
+    };
+  });
+  await page.locator(".account-trigger").click();
+  const accountAction = name => page.getByRole("button", { name, exact: true });
+  assert.equal(await accountAction("退出登录").count(), 0);
+  await accountAction("登录 xAI 账号").click();
+  await accountAction("取消登录").click();
+  await accountAction("浏览器登录").click();
+  await accountAction("取消登录").waitFor();
+  await app.evaluate(() => globalThis.finishMockSignIn());
+  await page.getByText("fixture@example.invalid", { exact: true }).waitFor();
+  await accountAction("退出登录").click();
+  await accountAction("浏览器登录").waitFor();
+  await page.locator(".settings-back-btn").click();
+  await page.locator(".brand-switcher").waitFor();
+  console.log("Account menu, browser sign-in, cancel, confirmed profile and logout passed with mock ACP auth");
+
   await page.keyboard.press("Control+,");
   const nav = page.locator(".settings-nav-item:not([title])");
   await nav.first().waitFor();
@@ -188,5 +234,39 @@ module.exports = async function checkWorkspace({ app, page, fixture, cwd, home }
   assert.deepEqual(await page.evaluate(async () => (await window.stark.getState()).archivedSessionIds), []);
   assert.ok(await page.evaluate(async id => (await window.stark.listSessions(20)).some(s => s.sessionId === id), sessionId));
   console.log("Archived conversation restored and retained its backend session");
+  await page.locator(".settings-back-btn").click();
+  // Simulate overlapping requests without running commands, permitting real
+  // tools, or contacting notification services.
+  await app.evaluate(({ ipcMain, BrowserWindow }) => {
+    globalThis.permissionAnswers = [];
+    ipcMain.removeHandler("acp:respond-permission");
+    ipcMain.handle("acp:respond-permission", (_, response) => {
+      globalThis.permissionAnswers.push(response);
+      return { ok: true };
+    });
+    const win = BrowserWindow.getAllWindows().find(w => w.isVisible());
+    for (const [rpcId, command] of [[-81, "node --version"], [-81, "node --version"], [-82, "python --version"]]) {
+      win.webContents.send("acp:permission-request", {
+        rpcId, sessionId: "dsbot:test" + rpcId, botSession: true,
+        toolCall: { title: "Execute " + command, kind: "execute", rawInput: { variant: "Bash", command, is_background: false } },
+        options: [
+          { kind: "allow_always", name: "Yes, and don't ask again for bash commands", optionId: "always-allow" },
+          { kind: "allow_once", name: "Yes, proceed", optionId: "allow-once" },
+          { kind: "reject_once", name: "No, and tell Grok what to do differently", optionId: "reject-once" },
+        ],
+      });
+    }
+  });
+  const banner = page.locator(".permission-banner");
+  await banner.waitFor();
+  assert.equal(await banner.locator(".permission-preview").innerText(), "node --version");
+  assert.doesNotMatch(await banner.innerText(), /always|don't ask|is_background/);
+  await banner.getByRole("button", { name: "拒绝", exact: true }).click();
+  await banner.locator(".permission-preview").filter({ hasText: "python --version" }).waitFor();
+  await banner.getByRole("button", { name: "本次允许", exact: true }).click();
+  await banner.waitFor({ state: "hidden" });
+  assert.deepEqual(await app.evaluate(() => globalThis.permissionAnswers.map(a => [a.rpcId, a.optionId])),
+    [[-81, "reject-once"], [-82, "allow-once"]]);
+  console.log("Team approval queue removed duplicates and kept one-time decisions separate");
   assert.deepEqual(errors, []);
 };
