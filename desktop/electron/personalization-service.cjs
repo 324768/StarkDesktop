@@ -1,0 +1,592 @@
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const HOME = os.homedir();
+const STARK_DIR = path.join(HOME, ".stark");
+const GROK_DIR = path.join(HOME, ".grok");
+const PERS_DIR = path.join(STARK_DIR, "personalization");
+const PHOTOS_DIR = path.join(PERS_DIR, "photos");
+const SAVED_MEMORIES_FILE = path.join(PERS_DIR, "memories.json");
+const RECORDINGS_INDEX_FILE = path.join(STARK_DIR, "voice-recordings.json");
+const GROK_CONFIG_FILE = path.join(GROK_DIR, "config.toml");
+const GLOBAL_AGENTS_MD = path.join(GROK_DIR, "AGENTS.md");
+
+const MEMORY_MANAGED_START = "# >>> S.T.A.R.K. MANAGED MEMORY START >>>";
+const MEMORY_MANAGED_END = "# <<< S.T.A.R.K. MANAGED MEMORY END <<<";
+
+const DEFAULT_PERSONALIZATION = {
+  memoryEnabled: true,
+  localMemoryHost: "local",
+  localMemoryEnabled: false,
+  localMemoryFromToolChats: true,
+  referenceWritingStyle: false,
+  referencePhoto: null,
+  fullBodyReferencePhoto: null,
+  baseStyle: "default",
+  warmth: "default",
+  enthusiasm: "default",
+  emojis: "default",
+  visualResponses: "default",
+  headersAndLists: "default",
+  chatInstructions: "",
+  nickname: "",
+  occupation: "",
+  moreAboutYou: "",
+  workspaceInstructions: "",
+  quickAnswers: true,
+  personalizedSuggestions: true,
+  referenceRecordingHistory: true,
+  webSearch: true,
+  starkVoiceEnabled: true,
+  workspaceFilesSearch: true,
+  connectorSearch: true,
+};
+
+function ensureDirs() {
+  fs.mkdirSync(PERS_DIR, { recursive: true });
+  fs.mkdirSync(PHOTOS_DIR, { recursive: true });
+}
+
+function normalizePersonalization(raw = {}, legacyCustomInstructions = "") {
+  const merged = {
+    ...DEFAULT_PERSONALIZATION,
+    ...(raw && typeof raw === "object" ? raw : {}),
+  };
+  if (!merged.chatInstructions && legacyCustomInstructions) {
+    merged.chatInstructions = String(legacyCustomInstructions);
+  }
+  return merged;
+}
+
+// --- Saved Explicit Memories (~/.stark/personalization/memories.json) ---
+function listSavedMemories() {
+  try {
+    if (!fs.existsSync(SAVED_MEMORIES_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(SAVED_MEMORIES_FILE, "utf8"));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSavedMemories(items) {
+  ensureDirs();
+  fs.writeFileSync(SAVED_MEMORIES_FILE, JSON.stringify(items, null, 2), "utf8");
+  return items;
+}
+
+function saveMemoryItem(input = {}) {
+  const content = String(input.content || "").trim();
+  if (!content) return { ok: false, error: "记忆内容不能为空" };
+  const category = String(input.category || "").trim() || undefined;
+  const list = listSavedMemories();
+  const now = Date.now();
+  if (input.id) {
+    const idx = list.findIndex((m) => m.id === input.id);
+    if (idx >= 0) {
+      list[idx] = { ...list[idx], content, category, updatedAt: now };
+      writeSavedMemories(list);
+      return { ok: true, item: list[idx], items: list };
+    }
+  }
+  const item = {
+    id: `mem-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    content,
+    category,
+    createdAt: now,
+    updatedAt: now,
+  };
+  list.unshift(item);
+  writeSavedMemories(list);
+  return { ok: true, item, items: list };
+}
+
+function deleteMemoryItem(id) {
+  const next = listSavedMemories().filter((m) => m.id !== id);
+  writeSavedMemories(next);
+  return { ok: true, items: next };
+}
+
+function clearSavedMemories() {
+  writeSavedMemories([]);
+  return { ok: true, items: [] };
+}
+
+// --- Real Local Engine Memory Reader & Cleaner (~/.grok/memory-v2 & ~/.grok/memory) ---
+function dirSizeSafe(dirPath, depth = 0) {
+  if (!dirPath || depth > 8 || !fs.existsSync(dirPath)) return { bytes: 0, files: 0 };
+  let bytes = 0;
+  let files = 0;
+  try {
+    const st = fs.lstatSync(dirPath);
+    if (st.isSymbolicLink()) return { bytes: 0, files: 0 };
+    if (st.isFile()) return { bytes: st.size, files: 1 };
+    if (!st.isDirectory()) return { bytes: 0, files: 0 };
+    for (const ent of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      if (ent.isSymbolicLink()) continue;
+      const full = path.join(dirPath, ent.name);
+      if (ent.isFile()) {
+        try {
+          bytes += fs.statSync(full).size;
+          files += 1;
+        } catch {}
+      } else if (ent.isDirectory()) {
+        const sub = dirSizeSafe(full, depth + 1);
+        bytes += sub.bytes;
+        files += sub.files;
+      }
+    }
+  } catch {}
+  return { bytes, files };
+}
+
+function parseTopicMarkdown(filePath, scope, workspace) {
+  try {
+    const raw = fs.readFileSync(filePath, "utf8");
+    const stat = fs.statSync(filePath);
+    const lines = raw.split(/\r?\n/);
+    let title = path.basename(filePath, ".md").replace(/[-_]+/g, " ");
+    const bodyLines = [];
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      if (trimmed.startsWith("# ") && title === path.basename(filePath, ".md").replace(/[-_]+/g, " ")) {
+        title = trimmed.slice(2).trim();
+        continue;
+      }
+      if (trimmed.startsWith("> Generated by")) continue;
+      bodyLines.push(trimmed);
+    }
+    const snippet = bodyLines.slice(0, 3).join(" ").slice(0, 220);
+    return {
+      id: `${scope}:${workspace}:${path.basename(filePath)}`,
+      scope,
+      workspace,
+      title,
+      filePath,
+      snippet,
+      fullContent: raw,
+      bytes: stat.size,
+      updatedAt: stat.mtimeMs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function scanLocalMemoryTopics() {
+  const topics = [];
+  const memV2Root = path.join(GROK_DIR, "memory-v2");
+  const memLegacyRoot = path.join(GROK_DIR, "memory");
+
+  const scanTopicsDir = (dir, scope, workspace) => {
+    if (!fs.existsSync(dir)) return;
+    try {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!ent.isFile() || !ent.name.endsWith(".md")) continue;
+        const parsed = parseTopicMarkdown(path.join(dir, ent.name), scope, workspace);
+        if (parsed) topics.push(parsed);
+      }
+    } catch {}
+  };
+
+  // 1. memory-v2/global/topics/*.md
+  scanTopicsDir(path.join(memV2Root, "global", "topics"), "global", "全局");
+
+  // 2. memory-v2/workspaces/*/topics/*.md
+  const wsRoot = path.join(memV2Root, "workspaces");
+  if (fs.existsSync(wsRoot)) {
+    try {
+      for (const wsEnt of fs.readdirSync(wsRoot, { withFileTypes: true })) {
+        if (!wsEnt.isDirectory()) continue;
+        const cleanWs = wsEnt.name.replace(/-[0-9a-f]{8}$/i, "") || wsEnt.name;
+        scanTopicsDir(path.join(wsRoot, wsEnt.name, "topics"), "workspace", cleanWs);
+      }
+    } catch {}
+  }
+
+  // 3. legacy ~/.grok/memory/*.md and workspace MEMORY.md
+  if (fs.existsSync(memLegacyRoot)) {
+    const globalLegacy = path.join(memLegacyRoot, "MEMORY.md");
+    if (fs.existsSync(globalLegacy)) {
+      const parsed = parseTopicMarkdown(globalLegacy, "global", "全局");
+      if (parsed && parsed.snippet) topics.push(parsed);
+    }
+    try {
+      for (const wsEnt of fs.readdirSync(memLegacyRoot, { withFileTypes: true })) {
+        if (!wsEnt.isDirectory()) continue;
+        const cleanWs = wsEnt.name.replace(/-[0-9a-f]{8}$/i, "") || wsEnt.name;
+        const wsMem = path.join(memLegacyRoot, wsEnt.name, "MEMORY.md");
+        if (fs.existsSync(wsMem)) {
+          const parsed = parseTopicMarkdown(wsMem, "workspace", cleanWs);
+          if (parsed && parsed.snippet) topics.push(parsed);
+        }
+      }
+    } catch {}
+  }
+
+  topics.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  const v2Stats = dirSizeSafe(memV2Root);
+  const legacyStats = dirSizeSafe(memLegacyRoot);
+  return {
+    topics,
+    totalBytes: v2Stats.bytes + legacyStats.bytes,
+    totalFiles: v2Stats.files + legacyStats.files,
+  };
+}
+
+function getMemorySummary(personalization = {}) {
+  const savedMemories = listSavedMemories();
+  const local = scanLocalMemoryTopics();
+  const profileFacts = [];
+  if (personalization.nickname && personalization.nickname.trim()) {
+    profileFacts.push({ label: "昵称", value: personalization.nickname.trim() });
+  }
+  if (personalization.occupation && personalization.occupation.trim()) {
+    profileFacts.push({ label: "职业", value: personalization.occupation.trim() });
+  }
+  if (personalization.moreAboutYou && personalization.moreAboutYou.trim()) {
+    profileFacts.push({ label: "关于你", value: personalization.moreAboutYou.trim() });
+  }
+
+  return {
+    profileFacts,
+    savedMemories,
+    topics: local.topics,
+    localStats: {
+      topicCount: local.topics.length,
+      totalBytes: local.totalBytes,
+      totalFiles: local.totalFiles,
+    },
+    hasAny:
+      profileFacts.length > 0 || savedMemories.length > 0 || local.topics.length > 0,
+    refreshedAt: Date.now(),
+  };
+}
+
+function deleteMemoryTopic(filePath) {
+  const target = path.resolve(String(filePath || ""));
+  const allowedRoots = [
+    path.resolve(path.join(GROK_DIR, "memory-v2")),
+    path.resolve(path.join(GROK_DIR, "memory")),
+  ];
+  const isAllowed = allowedRoots.some(
+    (root) => target.startsWith(root + path.sep) && target.endsWith(".md")
+  );
+  if (!isAllowed) {
+    return { ok: false, error: "无效的记忆文件路径" };
+  }
+  try {
+    if (fs.existsSync(target)) {
+      fs.unlinkSync(target);
+    }
+    // Also clean reference line from sibling MEMORY.md if present
+    const topicsDir = path.dirname(target);
+    if (path.basename(topicsDir) === "topics") {
+      const indexFile = path.join(path.dirname(topicsDir), "MEMORY.md");
+      if (fs.existsSync(indexFile)) {
+        const relName = `topics/${path.basename(target)}`;
+        const raw = fs.readFileSync(indexFile, "utf8");
+        const filtered = raw
+          .split(/\r?\n/)
+          .filter((line) => !line.includes(relName))
+          .join("\n");
+        fs.writeFileSync(indexFile, filtered, "utf8");
+      }
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+function deleteAllLocalMemories() {
+  const targets = [
+    path.join(GROK_DIR, "memory-v2"),
+    path.join(GROK_DIR, "memory"),
+  ];
+  let deletedFiles = 0;
+  let freedBytes = 0;
+  for (const dir of targets) {
+    if (!fs.existsSync(dir)) continue;
+    const stats = dirSizeSafe(dir);
+    deletedFiles += stats.files;
+    freedBytes += stats.bytes;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  return { ok: true, deletedFiles, freedBytes };
+}
+
+// --- Sync [memory] / [memory_v2] to ~/.grok/config.toml ---
+function stripManagedMemoryBlock(content) {
+  const startIdx = content.indexOf(MEMORY_MANAGED_START);
+  const endIdx = content.indexOf(MEMORY_MANAGED_END);
+  if (startIdx >= 0 && endIdx > startIdx) {
+    const before = content.slice(0, startIdx).trimEnd();
+    const after = content.slice(endIdx + MEMORY_MANAGED_END.length).trimStart();
+    return [before, after].filter(Boolean).join("\n\n");
+  }
+  return content.trimEnd();
+}
+
+function upsertTomlTableEnabled(content, tableName, enabledBool) {
+  const headerRe = new RegExp(`^\\[${tableName}\\]\\s*$`, "m");
+  const match = headerRe.exec(content);
+  if (!match) return { updated: false, content };
+
+  const startPos = match.index + match[0].length;
+  const rest = content.slice(startPos);
+  const nextSectionMatch = /^\s*\[/m.exec(rest);
+  const endPos = nextSectionMatch ? startPos + nextSectionMatch.index : content.length;
+  const body = content.slice(startPos, endPos);
+
+  const enabledRe = /^(\s*enabled\s*=\s*)(true|false)(\s*(?:#.*)?)$/m;
+  let nextBody;
+  if (enabledRe.test(body)) {
+    nextBody = body.replace(enabledRe, `$1${enabledBool ? "true" : "false"}$3`);
+  } else {
+    nextBody = `\nenabled = ${enabledBool ? "true" : "false"}${body}`;
+  }
+  return {
+    updated: true,
+    content: content.slice(0, startPos) + nextBody + content.slice(endPos),
+  };
+}
+
+function syncMemoryConfigToGrokToml(localMemoryEnabled) {
+  try {
+    fs.mkdirSync(GROK_DIR, { recursive: true });
+    let raw = fs.existsSync(GROK_CONFIG_FILE)
+      ? fs.readFileSync(GROK_CONFIG_FILE, "utf8")
+      : "";
+    let cleaned = stripManagedMemoryBlock(raw);
+    const val = Boolean(localMemoryEnabled);
+
+    // If user already manually defined [memory] or [memory_v2] outside managed block,
+    // update those tables in-place to avoid duplicate TOML table errors.
+    const memRes = upsertTomlTableEnabled(cleaned, "memory", val);
+    cleaned = memRes.content;
+    const memV2Res = upsertTomlTableEnabled(cleaned, "memory_v2", val);
+    cleaned = memV2Res.content;
+
+    const managedLines = [];
+    if (!memRes.updated) {
+      managedLines.push("[memory]", `enabled = ${val ? "true" : "false"}`);
+    }
+    if (!memV2Res.updated) {
+      if (managedLines.length > 0) managedLines.push("");
+      managedLines.push("[memory_v2]", `enabled = ${val ? "true" : "false"}`);
+    }
+
+    let finalContent = cleaned;
+    if (managedLines.length > 0) {
+      const block = [
+        MEMORY_MANAGED_START,
+        ...managedLines,
+        MEMORY_MANAGED_END,
+      ].join("\n");
+      finalContent = cleaned ? `${cleaned}\n\n${block}\n` : `${block}\n`;
+    } else if (finalContent && !finalContent.endsWith("\n")) {
+      finalContent += "\n";
+    }
+
+    fs.writeFileSync(GROK_CONFIG_FILE, finalContent, "utf8");
+    return { ok: true, path: GROK_CONFIG_FILE, enabled: val };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+// --- Reference Photos (~/.stark/personalization/photos/) ---
+function mimeForExt(ext) {
+  const e = String(ext || "").toLowerCase();
+  if (e === ".png") return "image/png";
+  if (e === ".webp") return "image/webp";
+  if (e === ".gif") return "image/gif";
+  return "image/jpeg";
+}
+
+function loadPhotoPayload(meta) {
+  if (!meta || !meta.fileName) return null;
+  const fullPath = path.join(PHOTOS_DIR, path.basename(meta.fileName));
+  if (!fs.existsSync(fullPath)) return null;
+  try {
+    const buf = fs.readFileSync(fullPath);
+    const mime = mimeForExt(path.extname(fullPath));
+    return {
+      ...meta,
+      filePath: fullPath,
+      dataUrl: `data:${mime};base64,${buf.toString("base64")}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function listReferencePhotos(personalization = {}) {
+  return {
+    portrait: loadPhotoPayload(personalization.referencePhoto),
+    fullbody: loadPhotoPayload(personalization.fullBodyReferencePhoto),
+  };
+}
+
+function saveReferencePhotoFromFile(kind, sourcePath, prevMeta = null) {
+  ensureDirs();
+  const normalizedKind = kind === "fullbody" ? "fullbody" : "portrait";
+  if (!sourcePath || !fs.existsSync(sourcePath)) {
+    return { ok: false, error: "所选图片文件不存在" };
+  }
+  const ext = path.extname(sourcePath).toLowerCase() || ".png";
+  const safeExt = [".png", ".jpg", ".jpeg", ".webp"].includes(ext) ? ext : ".png";
+  const id = `ref-${normalizedKind}-${Date.now().toString(36)}`;
+  const fileName = `${id}${safeExt}`;
+  const destPath = path.join(PHOTOS_DIR, fileName);
+  fs.copyFileSync(sourcePath, destPath);
+
+  // Clean up previous file of same kind if different
+  if (prevMeta?.fileName && prevMeta.fileName !== fileName) {
+    const prevPath = path.join(PHOTOS_DIR, path.basename(prevMeta.fileName));
+    try {
+      if (fs.existsSync(prevPath)) fs.unlinkSync(prevPath);
+    } catch {}
+  }
+
+  const meta = {
+    id,
+    kind: normalizedKind,
+    name: path.basename(sourcePath),
+    fileName,
+    createdAt: Date.now(),
+  };
+  return {
+    ok: true,
+    meta,
+    photo: loadPhotoPayload(meta),
+  };
+}
+
+function deleteReferencePhoto(kind, prevMeta = null) {
+  if (prevMeta?.fileName) {
+    const prevPath = path.join(PHOTOS_DIR, path.basename(prevMeta.fileName));
+    try {
+      if (fs.existsSync(prevPath)) fs.unlinkSync(prevPath);
+    } catch {}
+  }
+  return { ok: true, kind: kind === "fullbody" ? "fullbody" : "portrait" };
+}
+
+// --- Real Global AGENTS.md (~/.grok/AGENTS.md) ---
+function readAgentsMd(projectCwd = "") {
+  const exists = fs.existsSync(GLOBAL_AGENTS_MD);
+  let content = "";
+  let updatedAt = null;
+  if (exists) {
+    try {
+      content = fs.readFileSync(GLOBAL_AGENTS_MD, "utf8");
+      updatedAt = fs.statSync(GLOBAL_AGENTS_MD).mtimeMs;
+    } catch {}
+  }
+
+  let projectAgentsPath = null;
+  let projectAgentsExists = false;
+  if (projectCwd && typeof projectCwd === "string") {
+    const cand = path.join(projectCwd, "AGENTS.md");
+    projectAgentsPath = cand;
+    projectAgentsExists = fs.existsSync(cand);
+  }
+
+  return {
+    ok: true,
+    path: GLOBAL_AGENTS_MD,
+    exists,
+    content,
+    updatedAt,
+    projectAgentsPath,
+    projectAgentsExists,
+  };
+}
+
+function writeAgentsMd(content) {
+  try {
+    fs.mkdirSync(GROK_DIR, { recursive: true });
+    const text = String(content || "");
+    fs.writeFileSync(GLOBAL_AGENTS_MD, text, "utf8");
+    const stat = fs.statSync(GLOBAL_AGENTS_MD);
+    return {
+      ok: true,
+      path: GLOBAL_AGENTS_MD,
+      exists: true,
+      content: text,
+      updatedAt: stat.mtimeMs,
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err), path: GLOBAL_AGENTS_MD };
+  }
+}
+
+// --- Build Runtime Personalization Context for System Prompt ---
+function readRecentVoiceTranscripts(limit = 5) {
+  try {
+    if (!fs.existsSync(RECORDINGS_INDEX_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(RECORDINGS_INDEX_FILE, "utf8"));
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((r) => r && typeof r.transcript === "string" && r.transcript.trim().length > 0)
+      .slice(0, limit)
+      .map((r) => ({
+        createdAt: r.createdAt,
+        transcript: r.transcript.trim().slice(0, 400),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function buildPersonalizationPromptContext(desktopState = {}) {
+  const p = normalizePersonalization(
+    desktopState.personalization,
+    desktopState.customInstructions
+  );
+  const savedMemories = p.memoryEnabled ? listSavedMemories().slice(0, 40) : [];
+  const agentsRes = readAgentsMd();
+  const recentRecordings = p.referenceRecordingHistory
+    ? readRecentVoiceTranscripts(5)
+    : [];
+  const portraitPath = p.referencePhoto?.fileName
+    ? path.join(PHOTOS_DIR, path.basename(p.referencePhoto.fileName))
+    : null;
+  const fullBodyPath = p.fullBodyReferencePhoto?.fileName
+    ? path.join(PHOTOS_DIR, path.basename(p.fullBodyReferencePhoto.fileName))
+    : null;
+
+  return {
+    config: p,
+    savedMemories,
+    agentsMdContent: agentsRes.content || "",
+    recentRecordings,
+    portraitPhotoPath: portraitPath && fs.existsSync(portraitPath) ? portraitPath : null,
+    fullBodyPhotoPath: fullBodyPath && fs.existsSync(fullBodyPath) ? fullBodyPath : null,
+  };
+}
+
+module.exports = {
+  DEFAULT_PERSONALIZATION,
+  GLOBAL_AGENTS_MD,
+  PHOTOS_DIR,
+  normalizePersonalization,
+  listSavedMemories,
+  saveMemoryItem,
+  deleteMemoryItem,
+  clearSavedMemories,
+  getMemorySummary,
+  deleteMemoryTopic,
+  deleteAllLocalMemories,
+  syncMemoryConfigToGrokToml,
+  listReferencePhotos,
+  saveReferencePhotoFromFile,
+  deleteReferencePhoto,
+  readAgentsMd,
+  writeAgentsMd,
+  buildPersonalizationPromptContext,
+};
