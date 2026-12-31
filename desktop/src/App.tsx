@@ -41,6 +41,7 @@ import { TopBar } from "./components/TopBar";
 import { WelcomeView } from "./components/WelcomeView";
 import { MessageStream } from "./components/MessageStream";
 import { applyRemoteRewind, beforeMessage, rewindRequest } from "./utils/messageRevision";
+import { readContextWindow } from "./utils/contextWindow";
 import { FridayCursorStage } from "./components/FridayCursorStage";
 import { PermissionBar } from "./components/PermissionBar";
 import { Composer } from "./components/Composer";
@@ -279,9 +280,15 @@ export const App: React.FC = () => {
   const pendingBoostSentenceRef = useRef<string | null>(null);
   const boostSentInSessionRef = useRef<Record<string, boolean>>({});
 
-  const [contextUsedTokens, setContextUsedTokens] = useState(0);
-  const [contextTotalTokens, setContextTotalTokens] = useState(256000);
-  const [sessionUsage, setSessionUsage] = useState<any>(null);
+  const [telemetry, setTelemetry] = useState<{ sid: string; modelId: string; info: any; usage: any } | null>(null);
+  const [telemetryVersion, setTelemetryVersion] = useState(0);
+  const loadingSessions = useRef(new Set<string>());
+  const contextModel = models.find(m => m.modelId === selectedModel);
+  const snapshot = telemetry?.sid === activeSessionId && telemetry.modelId === selectedModel ? telemetry : null;
+  const sessionUsage = snapshot?.usage ?? null;
+  const context = readContextWindow(snapshot?.info, activeSessionId, contextModel ?? { modelId: selectedModel });
+  const contextUsedTokens = context.used ?? 0;
+  const contextTotalTokens = context.total;
 
   const [authInfo, setAuthInfo] = useState<AuthInfo | null>(null);
   const [authBusy, setAuthBusy] = useState<"login" | "logout" | null>(null);
@@ -532,7 +539,6 @@ export const App: React.FC = () => {
     if (!models.some((m) => m.modelId === selectedModel)) {
       setSelectedModel(models[0].modelId);
       setReasoningEffort(effortCatalog(models[0], "", false).defaultLevel?.id ?? "");
-      if (models[0].contextWindow) setContextTotalTokens(models[0].contextWindow);
     }
   }, [models, selectedModel]);
 
@@ -544,7 +550,6 @@ export const App: React.FC = () => {
     if (!model) return;
     setSelectedModel(model.modelId);
     setReasoningEffort(effortCatalog(model, saved.effort, true).selected?.id ?? "");
-    if (model.contextWindow) setContextTotalTokens(model.contextWindow);
   }, []);
 
   useEffect(() => {
@@ -739,9 +744,6 @@ export const App: React.FC = () => {
         setModels(cachedModels);
         setSelectedModel(cachedModels[0].modelId);
         setReasoningEffort(effortCatalog(cachedModels[0], "", false).defaultLevel?.id ?? "");
-        if (cachedModels[0].contextWindow) {
-          setContextTotalTokens(cachedModels[0].contextWindow);
-        }
       }
 
       const params = new URLSearchParams(window.location.search);
@@ -773,33 +775,32 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const refreshSessionTelemetry = useCallback(
-    async (sid: string | null) => {
-      const activeM = models.find((m) => m.modelId === selectedModel) || models[0];
-      const fallbackMax = activeM?.contextWindow || 256000;
-      if (!sid) {
-        setContextUsedTokens(0);
-        setContextTotalTokens(fallbackMax);
-        setSessionUsage(null);
-        return;
-      }
+  const refreshSessionTelemetry = useCallback((sid: string) => {
+    if (sid === activeSessionRef.current) setTelemetryVersion(v => v + 1);
+  }, []);
+
+  useEffect(() => {
+    const sid = activeSessionId;
+    if (!sid || !backendStatus?.running || loadingSessions.current.has(sid)) {
+      setTelemetry(null);
+      return;
+    }
+    // Session and model may both change before either IPC call returns.
+    let cancelled = false;
+    void (async () => {
+      const pending = pendingSelection(sid);
+      if (pending) await pending.catch(() => {});
+      if (cancelled || sid !== activeSessionRef.current) return;
       const [info, usage] = await Promise.all([
-        window.stark.getSessionInfo(sid),
-        window.stark.getSessionUsage(sid),
+        window.stark.getSessionInfo(sid).catch(() => null),
+        window.stark.getSessionUsage(sid).catch(() => null),
       ]);
-      if (sid !== activeSessionRef.current) return;
-      setSessionUsage(usage);
-      const ctx = info?.data?.context;
-      const total = ctx?.maxTokens || ctx?.contextWindow || fallbackMax;
-      const used =
-        ctx?.currentTokens ??
-        ctx?.usedTokens ??
-        ((usage?.usage?.inputTokens || 0) + (usage?.usage?.outputTokens || 0));
-      setContextTotalTokens(total);
-      setContextUsedTokens(used);
-    },
-    [models, selectedModel]
-  );
+      if (!cancelled && sid === activeSessionRef.current) {
+        setTelemetry({ sid, modelId: selectedModel, info, usage });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [activeSessionId, selectedModel, contextModel?.contextWindow, telemetryVersion, backendStatus?.running]);
 
   // ACP streaming updates
   useEffect(() => {
@@ -813,6 +814,7 @@ export const App: React.FC = () => {
         if (rawKind.includes("compact")) {
           const sid: string = params.sessionId || activeSessionRef.current || "";
           if (sid) {
+            refreshSessionTelemetry(sid);
             setMessagesBySession((prev) => {
               const list = [...(prev[sid] || [])];
               const last = list[list.length - 1];
@@ -1365,6 +1367,7 @@ export const App: React.FC = () => {
       }
 
       if (ev.type === "turn_done") {
+        refreshSessionTelemetry(sid);
         setRunningSessions((prev) => ({ ...prev, [sid]: false }));
         setThreads((prev) =>
           prev.map((t) =>
@@ -1486,7 +1489,7 @@ export const App: React.FC = () => {
           if (!match) return m;
           return {
             ...m,
-            contextWindow: m.contextWindow || match.contextWindow,
+            contextWindow: match.contextWindow || m.contextWindow,
             supportsReasoningEffort: match.supportsReasoningEffort,
             reasoningEfforts: match.reasoningEfforts,
             defaultReasoningEffort: match.defaultReasoningEffort,
@@ -1499,7 +1502,6 @@ export const App: React.FC = () => {
       if (model) {
         setSelectedModel(model.modelId);
         setReasoningEffort(effortCatalog(model, saved.effort, true).selected?.id ?? "");
-        if (model.contextWindow) setContextTotalTokens(model.contextWindow);
       }
     }
     return incoming;
@@ -1531,8 +1533,6 @@ export const App: React.FC = () => {
       setGitStatus(null);
     }
     setActiveSessionId(null);
-    setContextUsedTokens(0);
-    setSessionUsage(null);
     pushHistory(null);
   };
 
@@ -1555,6 +1555,7 @@ export const App: React.FC = () => {
     refreshCatalogs(t.cwd, t.sessionId);
 
     if (!messagesBySession[t.sessionId]) {
+      loadingSessions.current.add(t.sessionId);
       setMessagesBySession((prev) => ({ ...prev, [t.sessionId]: [] }));
       try {
         const loaded = await window.stark.loadSession({ sessionId: t.sessionId, cwd: t.cwd });
@@ -1614,6 +1615,8 @@ export const App: React.FC = () => {
           return next;
         });
         if (activeSessionRef.current === t.sessionId) showToast("会话加载失败，请重新选择该会话重试");
+      } finally {
+        loadingSessions.current.delete(t.sessionId);
       }
     }
     if (activeSessionRef.current === t.sessionId) refreshSessionTelemetry(t.sessionId);
@@ -2547,12 +2550,8 @@ export const App: React.FC = () => {
     }
   }
 
-  const changeSelection = async (modelId: string | null, effort: string, model?: ModelOption) => {
-    if (modelId) {
-      setSelectedModel(modelId);
-      const target = model ?? models.find((m) => m.modelId === modelId);
-      if (target?.contextWindow) setContextTotalTokens(target.contextWindow);
-    }
+  const changeSelection = async (modelId: string | null, effort: string) => {
+    if (modelId) setSelectedModel(modelId);
     setReasoningEffort(effort);
     if (!activeSessionId) return true;
     if (!selectionFor(activeSessionId)) {
@@ -2803,7 +2802,6 @@ export const App: React.FC = () => {
             setSelectedModel(preferredModelId);
             const found = nextModels.find((m) => m.modelId === preferredModelId);
             setReasoningEffort(effortCatalog(found, "", false).defaultLevel?.id ?? "");
-            if (found?.contextWindow) setContextTotalTokens(found.contextWindow);
           } else if (nextModels.length > 0 && !nextModels.some((m) => m.modelId === selectedModel)) {
             setSelectedModel(nextModels[0].modelId);
             setReasoningEffort(effortCatalog(nextModels[0], "", false).defaultLevel?.id ?? "");
@@ -2816,7 +2814,7 @@ export const App: React.FC = () => {
           const next = modelId !== selectedModel
             ? effortAfterSwitch(previous, found, prefs?.carryEffort !== false, !!prefs?.showOff)
             : reasoningEffort;
-          if (!await changeSelection(modelId, next, found)) return;
+          if (!await changeSelection(modelId, next)) return;
           setSettingsOpen(false);
           setActiveNav("chat");
           showToast(`已切换模型为 ${found?.name || modelId}`);
@@ -3823,6 +3821,7 @@ export const App: React.FC = () => {
                   }}
                   onAddNewProject={handleAddProject}
                   contextUsedTokens={contextUsedTokens}
+                  contextMeasured={context.used !== null}
                   contextTotalTokens={contextTotalTokens}
                   attachments={pendingAttachments}
                   attachmentThumbs={attachmentThumbs}

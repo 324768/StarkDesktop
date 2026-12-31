@@ -128,7 +128,37 @@ module.exports = async function checkWorkspace({ app, page, fixture, cwd, home }
       await page.waitForFunction(async () => (await window.stark.getState()).customInstructions === "stark-local-persistence-1234");
       assert.equal((await page.evaluate(() => window.stark.getState())).customInstructions, "stark-local-persistence-1234");
     }
-    if (label === "模型提供商") await panel.getByText(/Local smoke|smoke-chief/).first().waitFor();
+    if (label === "模型提供商") {
+      await panel.getByText(/Local smoke|smoke-chief/).first().waitFor();
+      const gateway = panel.locator(".provider-row").filter({ hasText: "GPT Fixture" });
+      const openWindow = async () => {
+        await gateway.locator('button[title="Menu"]').click();
+        await gateway.locator('[data-action="context-window"]').click();
+      };
+      const form = page.locator('dialog[aria-labelledby="quick-context-title"]');
+      const tokens = form.locator("#quick-context-tokens");
+      const save = form.getByRole("button", { name: "保存", exact: true });
+      await openWindow();
+      await form.locator("#quick-context-model").selectOption("gpt-6.3-astra");
+      await tokens.fill("512k");
+      assert.ok(await save.isDisabled());
+      await tokens.fill("512000");
+      await save.click();
+      await form.waitFor({ state: "hidden" });
+      const store = await page.evaluate(() => window.stark.listProviders());
+      assert.equal(store.activeProviderId, "smoke");
+      const gpt = store.providers.find(p => p.quickId === "openai");
+      assert.equal(gpt.sealedKey, undefined);
+      assert.deepEqual(gpt.modelContextWindows, { "gpt-6.3-astra": 512000 });
+      const readToml = () => fs.readFileSync(path.join(home, ".grok", "config.toml"), "utf8");
+      assert.equal(readToml().match(/context_window = 512000/g)?.length, 1);
+      await openWindow();
+      assert.equal(await tokens.inputValue(), "512000");
+      await form.getByRole("button", { name: "恢复默认", exact: true }).click();
+      await form.waitFor({ state: "hidden" });
+      assert.doesNotMatch(readToml(), /context_window = 512000/);
+      console.log("GPT per-model context window validation, save and reset passed");
+    }
     if (label === "Freedive") {
       await panel.getByText("跟随当前服务商", { exact: true }).click();
       await panel.getByText("DeepSeek", { exact: true }).first().waitFor();

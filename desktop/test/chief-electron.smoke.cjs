@@ -32,7 +32,12 @@ function prepare(home, baseUrl) {
     providers: [{
       id: "smoke", name: "Local smoke", kind: "custom", apiBackend: "chat_completions",
       baseUrl, models, apiKey: "local-fixture", authMode: "api_key",
-    }],
+      modelContextWindows: process.argv.includes("--workspace") ? undefined : { "smoke-writer": 512000 },
+    }, ...(process.argv.includes("--workspace") ? [{
+      id: "stark-quick-openai", name: "GPT Fixture", kind: "custom", quickId: "openai",
+      apiBackend: "chat_completions", baseUrl, models: ["gpt-5.4-mini", "gpt-6.3-astra"],
+      authMode: "none", sealedKey: "unused-fixture",
+    }] : [])],
   });
   fs.writeFileSync(path.join(grok, "config.toml"), '[models]\ndefault = "smoke-chief"\nsession_summary = "smoke-title"\n');
   save(path.join(profile, "desktop-state.json"), {
@@ -64,7 +69,7 @@ function text(message) {
   return Array.isArray(content) ? content.map(part => part.text || "").join("\n") : String(content || "");
 }
 
-function completion(res, model, answer, stream) {
+function completion(res, model, answer, stream, usage) {
   const base = { id: "chatcmpl-fixture", created: Math.floor(Date.now() / 1000), model };
   const message = { role: "assistant", content: answer };
   if (!stream) {
@@ -80,7 +85,8 @@ function completion(res, model, answer, stream) {
     [{ content: answer.slice(3) }, null],
     [{}, "stop"],
   ]) {
-    const event = { ...base, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] };
+    const event = { ...base, usage: finish_reason ? usage : undefined,
+      object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] };
     res.write("data: " + JSON.stringify(event) + "\n\n");
   }
   res.end("data: [DONE]\n\n");
@@ -152,7 +158,9 @@ function localModel() {
       if (phase === "SUMMARY") {
         answer = latest.includes("COFFEE_TITLES_DONE") ? "CHIEF_COFFEE_SUMMARY" : "CHIEF_FINAL_RESULT";
       }
-      completion(res, model, answer, stream);
+      const contextSample = latest.includes("VERIFY_WAITING_DRAFT") || latest.includes("VERIFY_ACTIVE_CONTEXT");
+      completion(res, model, answer, stream, contextSample
+        ? { prompt_tokens: 135900, completion_tokens: 100, total_tokens: 136000 } : undefined);
     } catch (err) {
       failures.push(err.message);
       if (!res.headersSent) res.writeHead(400);
@@ -325,6 +333,15 @@ async function checkSendDuringSwitch(page, fixture, app) {
   assert.equal(await page.locator(".msg-user-bubble").filter({ hasText: marker }).count(), 1);
   assert.deepEqual(sent().map(r => r.model), ["smoke-writer"]);
   console.log("Two Enter presses during model selection submitted the draft once");
+  // Two billed calls at 136k each still occupy only 136k in the current window.
+  await input.fill("VERIFY_ACTIVE_CONTEXT");
+  await input.press("Enter");
+  await until(() => fixture.requests.some(r => r.latest?.includes("VERIFY_ACTIVE_CONTEXT")), "context sample");
+  await page.locator(".om-action-btn.responding").waitFor({ state: "hidden" });
+  await page.locator(".ctx-ring-wrap").hover();
+  await page.locator(".ctx-tooltip-tokens").filter({ hasText: /136k.*512k/ }).waitFor({ timeout: 5000 });
+  assert.match(await page.locator(".ctx-tooltip-pct").innerText(), /27%/);
+  console.log("Two 136k usage reports rendered as 136k of 512k (27%)");
 }
 
 async function checkTeam(page, fixture, app) {

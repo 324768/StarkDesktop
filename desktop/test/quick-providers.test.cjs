@@ -4,6 +4,41 @@ const fs = require("node:fs");
 const quick = require("../electron/quick-providers.cjs");
 const service = require("../electron/provider-service.cjs");
 
+test("GPT gateway context overrides apply to one model in both ACP and the composer", () => {
+  const providerId = "stark-quick-openai";
+  const modelId = "gpt-6.3-astra";
+  const provider = { id: providerId, quickId: "openai", name: "GPT", baseUrl: "https://fixture.invalid/v1",
+    models: ["gpt-5.4-mini", modelId], sealedKey: "fixture", apiBackend: "chat_completions" };
+  const base = { activeProviderId: providerId, providers: [provider] };
+  const update = { providerId, modelId, contextWindow: 512000 };
+  const store = service.withQuickContextWindow(base, update);
+  assert.equal(provider.modelContextWindows, undefined);
+  assert.deepEqual(service.buildCustomModelOptions(store).map(m => m.contextWindow), [null, 512000]);
+  const toml = service.buildManagedTomlBlock(store);
+  assert.equal(toml.match(/context_window = /g).length, 1);
+  assert.ok(toml.slice(toml.indexOf('[model."stark-quick-openai/gpt-6.3-astra"]')).includes("context_window = 512000"));
+  assert.ok(!JSON.stringify(quick.publicStore(store)).includes('"sealedKey"'));
+  assert.equal(store.providers[0].sealedKey, provider.sealedKey);
+  const reset = service.withQuickContextWindow(store, { ...update, contextWindow: null });
+  assert.doesNotMatch(service.buildManagedTomlBlock(reset), /context_window = /);
+  for (const invalid of [0, -1, "512000", 512000.5, 10000001, undefined, NaN]) {
+    assert.throws(() => service.withQuickContextWindow(base, { ...update, contextWindow: invalid }));
+  }
+  assert.throws(() => service.withQuickContextWindow(base, { ...update, modelId: "other" }));
+  assert.throws(() => service.withQuickContextWindow(base, { ...update, providerId: "other" }));
+});
+
+test("key rotation keeps context limits only for the same endpoint and listed models", () => {
+  const endpoint = { name: "GPT", apiBackend: "chat_completions", baseUrl: "https://gateway.invalid/v1" };
+  const prepared = { ok: true, id: "openai", models: ["gpt-6.3-astra"], endpoint, sealedKey: "replacement" };
+  const initial = quick.mergeQuickProviders({ providers: [] }, [prepared]).store;
+  initial.providers[0].modelContextWindows = { "gpt-6.3-astra": 512000, "gpt-removed": 256000 };
+  const refresh = patch => quick.mergeQuickProviders(initial, [{ ...prepared, endpoint: { ...endpoint, ...patch } }]).store.providers[0];
+  assert.deepEqual(refresh({}).modelContextWindows, { "gpt-6.3-astra": 512000 });
+  assert.equal(refresh({ baseUrl: "https://other.invalid/v1" }).modelContextWindows, undefined);
+  assert.equal(refresh({ apiBackend: "responses" }).modelContextWindows, undefined);
+});
+
 function memoryStorage() {
   const vault = new Map();
   return {

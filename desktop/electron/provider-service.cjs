@@ -104,6 +104,36 @@ function providerEfforts(backend, modelId) {
   return [];
 }
 
+function validWindow(value) {
+  return Number.isSafeInteger(value) && value >= 1024 && value <= 10_000_000;
+}
+
+function modelWindow(provider, modelId) {
+  const override = provider.modelContextWindows?.[modelId];
+  if (validWindow(override)) return override;
+  const fallback = Math.round(Number(provider.contextWindow));
+  // A missing value lets ACP choose its default. Never replace live metadata
+  // with a made-up limit when quick setup returned only model IDs.
+  return Number.isSafeInteger(fallback) && fallback > 0 ? fallback : null;
+}
+
+function withQuickContextWindow(store, { providerId, modelId, contextWindow } = {}) {
+  const provider = store.providers.find(p => p.id === providerId);
+  if (providerId !== "stark-quick-openai" || provider?.quickId !== "openai" ||
+      typeof modelId !== "string" || !provider.models?.includes(modelId)) {
+    throw new Error("模型配置已变化，请刷新后重试。");
+  }
+  if (contextWindow !== null && !validWindow(contextWindow)) {
+    throw new Error("上下文窗口必须是 1024 到 10000000 之间的整数。");
+  }
+  const next = { ...provider, updatedAt: new Date().toISOString() };
+  const windows = { ...provider.modelContextWindows, [modelId]: contextWindow };
+  if (contextWindow === null) delete windows[modelId];
+  if (Object.keys(windows).length) next.modelContextWindows = windows;
+  else delete next.modelContextWindows;
+  return { ...store, providers: store.providers.map(p => p === provider ? next : p) };
+}
+
 function buildManagedTomlBlock(store, hasExternalModelsSection = false, rewrite = baseUrlRewriter) {
   const providers = (store.providers || []).filter((p) => p && p.baseUrl);
   if (providers.length === 0) return "";
@@ -192,9 +222,8 @@ function buildManagedTomlBlock(store, hasExternalModelsSection = false, rewrite 
           lines.push(`reasoning_summary = "none"`);
         }
       }
-      if (p.contextWindow && Number(p.contextWindow) > 0) {
-        lines.push(`context_window = ${Math.round(Number(p.contextWindow))}`);
-      }
+      const limit = modelWindow(p, mId);
+      if (limit) lines.push(`context_window = ${limit}`);
       lines.push("");
     }
   }
@@ -269,7 +298,7 @@ function buildCustomModelOptions(store, activeOnly = false) {
             ? `${mId} · ${p.name}`
             : mId,
         description: `${p.name} (${normalizeBaseUrl(p.baseUrl)})`,
-        contextWindow: Number(p.contextWindow) || 128000,
+        contextWindow: modelWindow(p, mId),
         supportsReasoningEffort: supported,
         defaultReasoningEffort: supported ? "high" : undefined,
         reasoningEfforts: efforts.map((value) => ({ id: value, value, label: value, default: value === "high" })),
@@ -452,6 +481,7 @@ function testProviderConnection(input) {
 }
 
 module.exports = {
+  withQuickContextWindow,
   buildManagedTomlBlock,
   readProvidersStore,
   writeProvidersStore,

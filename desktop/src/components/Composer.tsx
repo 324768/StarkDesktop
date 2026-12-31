@@ -82,6 +82,7 @@ interface ComposerProps {
   onSelectProjectForNewChat: (proj: string | null) => void;
   onAddNewProject: () => void;
   contextUsedTokens: number;
+  contextMeasured?: boolean;
   contextTotalTokens: number;
   attachments: string[];
   attachmentThumbs: Record<string, string>;
@@ -195,6 +196,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onSelectProjectForNewChat,
   onAddNewProject,
   contextUsedTokens,
+  contextMeasured = true,
   contextTotalTokens,
   attachments,
   attachmentThumbs,
@@ -1380,11 +1382,11 @@ export const Composer: React.FC<ComposerProps> = ({
                   {ctxHover && (
                     <div className="ctx-tooltip">
                       <div className="ctx-tooltip-label">{t("背景信息窗口：")}</div>
-                      <div className="ctx-tooltip-pct">{t("{pct}% 已用", { pct })}</div>
+                      <div className="ctx-tooltip-pct">{contextMeasured ? t("{pct}% 已用", { pct }) : t("暂未获取占用量")}</div>
                       <div className="ctx-tooltip-tokens">
                         {t("已用 {used} 标记，共 {total}", {
-                          used: formatK(contextUsedTokens),
-                          total: formatK(contextTotalTokens || 256000),
+                          used: contextMeasured ? formatK(contextUsedTokens) : "—",
+                          total: formatK(contextTotalTokens),
                         })}
                       </div>
                     </div>

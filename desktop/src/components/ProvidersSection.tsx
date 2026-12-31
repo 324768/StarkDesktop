@@ -8,6 +8,7 @@ import {
   Eye,
   KeyRound,
   Loader2,
+  Maximize2,
   MoreHorizontal,
   RefreshCw,
   Server,
@@ -180,6 +181,89 @@ function ProviderKindIcon({ kind }: { kind: ModelProviderKind | "builtin" }) {
   return <Server size={18} strokeWidth={1.7} />;
 }
 
+function QuickContextDialog({ provider, onSaved, onDismiss }: {
+  provider: CustomModelProvider;
+  onSaved: (updated: ProvidersStore, modelId: string, value: number | null) => void;
+  onDismiss: () => void;
+}) {
+  const { t } = useI18n();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const overrides = provider.modelContextWindows;
+  const [modelId, setModelId] = useState(() =>
+    provider.models.find(id => Object.hasOwn(overrides ?? {}, id))
+      ?? provider.models.find(id => id === "gpt-6.3-astra")
+      ?? provider.models[0]
+  );
+  const [draft, setDraft] = useState(() => String(overrides?.[modelId] ?? ""));
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const value = Number(draft);
+  const valid = /^\d+$/.test(draft) && Number.isInteger(value) && value >= 1024 && value <= 10000000;
+
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+
+  async function save(contextWindow: number | null) {
+    if (saving || (contextWindow !== null && !valid)) return;
+    setSaving(true);
+    setFailed(false);
+    try {
+      const next = await window.stark.setQuickContextWindow({ providerId: provider.id, modelId, contextWindow });
+      onSaved(next, modelId, contextWindow);
+    } catch {
+      setFailed(true);
+      setSaving(false);
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      aria-labelledby="quick-context-title"
+      style={{ margin: "auto", border: 0, padding: 0, borderRadius: 18, color: "var(--text-primary)" }}
+      onCancel={e => { e.preventDefault(); if (!saving) onDismiss(); }}
+    >
+      <form className="provider-modal-card" style={{ width: 400 }}
+        onSubmit={e => { e.preventDefault(); void save(value); }}>
+        <strong id="quick-context-title">{t("上下文窗口")}</strong>
+        <div>
+          <label className="provider-field-label" htmlFor="quick-context-model">{t("模型")}</label>
+          <select id="quick-context-model" className="pill-select" style={{ width: "100%" }}
+            value={modelId} disabled={saving}
+            onChange={e => {
+              setModelId(e.target.value);
+              setDraft(String(overrides?.[e.target.value] ?? ""));
+              setFailed(false);
+            }}>
+            {provider.models.map(id => <option key={id} value={id}>{id}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="provider-field-label" htmlFor="quick-context-tokens">{t("上下文窗口 (Tokens)")}</label>
+          <input id="quick-context-tokens" className="text-input" style={{ width: "100%" }}
+            inputMode="numeric" placeholder="512000" value={draft} autoFocus disabled={saving}
+            aria-invalid={!!draft && !valid}
+            onChange={e => { setDraft(e.target.value); setFailed(false); }} />
+          {draft && !valid && <div role="alert" style={{ color: "var(--danger-fg)" }}>{t("请输入 1024 到 10000000 之间的整数。")}</div>}
+        </div>
+        <div className="settings-row-desc">{t("重启 Stark 后生效。实际可用长度仍受网关限制。")}</div>
+        {failed && <div role="alert" style={{ color: "var(--danger-fg)" }}>{t("无法保存上下文窗口，请重试。")}</div>}
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <button type="button" className="btn-secondary" style={{ marginRight: "auto" }}
+            disabled={saving || !Object.hasOwn(overrides ?? {}, modelId)} onClick={() => void save(null)}>
+            {t("恢复默认")}
+          </button>
+          <button type="button" className="btn-secondary" disabled={saving} onClick={onDismiss}>{t("取消")}</button>
+          <button type="submit" className="btn-primary" disabled={saving || !valid}>{t("保存")}</button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
 export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
   models,
   backendStatus,
@@ -194,6 +278,8 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [quickSaving, setQuickSaving] = useState(false);
   const [rowMenuId, setRowMenuId] = useState<string | null>(null);
+  const [contextProvider, setContextProvider] = useState<CustomModelProvider | null>(null);
+  const [contextSaved, setContextSaved] = useState<{ id: string; text: string } | null>(null);
   const [statusById, setStatusById] = useState<
     Record<string, { state: "checking" | "ok" | "error"; detail?: string }>
   >({});
@@ -644,6 +730,9 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
                   >
                     {p.baseUrl}
                   </div>
+                  {contextSaved?.id === p.id && (
+                    <div className="settings-row-desc" role="status">{contextSaved.text}</div>
+                  )}
                   {p.models.length > 0 && (
                     <div className="provider-model-chips">
                       {p.models.map((mId) => {
@@ -716,6 +805,17 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
                         </span>
                       </button>
                     )}
+                    {p.quickId === "openai" && p.models.length > 0 && (
+                      <button className="menu-item" data-action="context-window" onClick={() => {
+                        setRowMenuId(null);
+                        setContextProvider(p);
+                      }}>
+                        <span className="menu-item-left">
+                          <Maximize2 size={14} />
+                          <span>{t("上下文窗口")}</span>
+                        </span>
+                      </button>
+                    )}
                     <button className="menu-item" onClick={() => openEditModal(p)}>
                       <span className="menu-item-left">
                         {p.quickId ? <KeyRound size={14} /> : <Eye size={14} />}
@@ -736,6 +836,21 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
           );
         })}
       </div>
+
+      {contextProvider && (
+        <QuickContextDialog
+          provider={contextProvider}
+          onDismiss={() => setContextProvider(null)}
+          onSaved={(next, id, value) => {
+            setStore(next);
+            setContextSaved({
+              id: contextProvider.id,
+              text: `${id} · ${value === null ? t("已恢复默认") : value + " tokens"} · ${t("重启 Stark 后生效")}`,
+            });
+            setContextProvider(null);
+          }}
+        />
+      )}
 
       {/* Add / Edit Gateway or Custom Provider Modal (Screenshot 5) */}
       {modalOpen && (

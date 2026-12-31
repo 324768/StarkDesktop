@@ -110,6 +110,11 @@ function mergeQuickProviders(store, prepared, preferred) {
       quotaConfig: providers[index]?.quotaConfig,
       updatedAt: new Date().toISOString(),
     };
+    const old = providers[index];
+    if (old?.modelContextWindows && old.baseUrl === record.baseUrl && old.apiBackend === record.apiBackend) {
+      const kept = Object.entries(old.modelContextWindows).filter(([key]) => models.includes(key));
+      if (kept.length) record.modelContextWindows = Object.fromEntries(kept);
+    }
     if (index >= 0) providers[index] = record;
     else providers.push(record);
     results.push(result);

@@ -1427,7 +1427,7 @@ function scopeSessionResponseToActiveProvider(res) {
       providerName: m.providerName,
       _meta: {
         ...(match?._meta || {}),
-        totalContextTokens: m.contextWindow || match?._meta?.totalContextTokens,
+        totalContextTokens: match?._meta?.totalContextTokens || m.contextWindow,
         supportsReasoningEffort: match ? !!match._meta?.supportsReasoningEffort : m.supportsReasoningEffort,
         reasoningEfforts: match ? match._meta?.reasoningEfforts || [] : m.reasoningEfforts,
         reasoningEffort: match ? match._meta?.reasoningEffort : m.defaultReasoningEffort,
@@ -3011,6 +3011,21 @@ function registerIpc() {
   );
 
   let configuring = false;
+  ipcMain.handle("providers:quick-context", (_, input) => {
+    if (configuring) throw new Error("正在验证密钥，请稍候。");
+    const previous = providerService.readProvidersStore(true);
+    const next = providerService.withQuickContextWindow(previous, input);
+    // Leave in-flight prompts and the active proxy alone. The next launch
+    // loads the renewed model catalog, including these per-model limits.
+    try {
+      providerService.syncProvidersToGrokConfig(next);
+      providerService.writeProvidersStore(next);
+    } catch {
+      providerService.syncProvidersToGrokConfig(previous);
+      throw new Error("配置写入失败，请检查数据目录权限和磁盘空间。");
+    }
+    return quick.publicStore(next);
+  });
   ipcMain.handle("providers:quick-configure", async (_, input) => {
     if (configuring) throw new Error("正在验证密钥，请稍候。");
     if (!providerHeaderProxy.port) throw new Error("本地模型代理未启动，请重启应用。");

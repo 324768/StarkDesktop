@@ -970,6 +970,7 @@ export interface CustomModelProvider {
   envKey?: string;
   models: string[];
   contextWindow?: number;
+  modelContextWindows?: Record<string, number>;
   quotaConfig?: ProviderQuotaConfig | null;
   updatedAt?: string;
 }
@@ -1686,6 +1687,9 @@ declare global {
         restartError?: string;
       }>;
       testQuickProvider: (id: QuickProviderId) => Promise<ProviderTestResult>;
+      setQuickContextWindow: (input: {
+        providerId: string; modelId: string; contextWindow: number | null;
+      }) => Promise<ProvidersStore>;
       saveProvider: (
         input: Partial<CustomModelProvider> & {
           name: string;
