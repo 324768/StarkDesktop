@@ -1,0 +1,88 @@
+.user-message-actions {
+  display: inline-flex;
+  align-self: flex-end;
+  align-items: center;
+  margin-top: -3px;
+  padding-inline-end: 3px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.user-message-actions time,
+.user-message-actions [role="status"]:not(:empty) {
+  margin-inline-end: 8px;
+}
+
+.user-message-actions .copy-failed {
+  color: var(--danger-fg);
+}
+
+.user-message-actions button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.user-message-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.user-message-actions button:focus-visible {
+  outline: 2px solid var(--accent-blue);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  /* Keep the row in place so moving from the bubble to a button never shifts the chat. */
+  .user-message-actions {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .user-msg-stack:hover > .user-message-actions,
+  .user-message-actions:has(:focus-visible) {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .user-message-actions {
+    transition: opacity 120ms ease;
+  }
+}
+
+@media (hover: hover) {
+  .user-message-actions button:enabled:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+}
+
+.user-message-actions button:enabled:active {
+  background: var(--bg-active);
+}
+
+@media (pointer: coarse) {
+  .user-message-actions button {
+    width: 38px;
+    height: 38px;
+  }
+
+  .user-message-actions svg {
+    width: 16px;
+    height: 16px;
+  }
+}
