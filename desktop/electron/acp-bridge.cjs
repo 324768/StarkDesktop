@@ -79,9 +79,14 @@ function resolveBackendBinary(repoRoot) {
   if (override) return override;
   if (managedBinaries.has(repoRoot)) return managedBinaries.get(repoRoot);
   const suffix = process.platform === "win32" ? ".exe" : "";
+  const binary = "xai-grok-pager" + suffix;
+  const target = path.join(repoRoot, "engines", "grok", "target");
   const candidates = [
-    path.join(repoRoot, "target", "release", "xai-grok-pager" + suffix),
-    path.join(repoRoot, "target", "debug", "xai-grok-pager" + suffix),
+    path.join(target, "release", binary),
+    path.join(target, "debug", binary),
+    // Checkouts upgraded from the original layout may still have a root build.
+    path.join(repoRoot, "target", "release", binary),
+    path.join(repoRoot, "target", "debug", binary),
     path.join(os.homedir(), ".grok", "bin", "grok" + suffix),
   ];
 

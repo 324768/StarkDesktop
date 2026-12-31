@@ -125,6 +125,13 @@ async function check(home, cwd, requests) {
   };
   try {
     let page = await start();
+    const grok = await page.evaluate(() => window.stark.engineInfo("grok"));
+    assert.ok(grok.running, grok.recentStderr);
+    const target = path.resolve(root, "..", "engines", "grok", "target");
+    const binary = process.platform === "win32" ? "xai-grok-pager.exe" : "xai-grok-pager";
+    const local = ["release", "debug"].map(profile => path.join(target, profile, binary)).find(file => fs.existsSync(file));
+    if (local && !process.env.STARK_BACKEND_BIN?.trim()) assert.equal(grok.binaryPath, local);
+    console.log("Grok ACP ready", grok.binaryPath);
     const status = await page.evaluate(() => window.stark.engineInfo("codex"));
     assert.ok(status.running && !status.error, status.error);
     assert.ok(status.models.length);
@@ -208,6 +215,10 @@ async function check(home, cwd, requests) {
 async function checkUI(page) {
   const trigger = page.locator(".engine-trigger").first();
   await trigger.click();
+  const logos = page.locator(".engine-menu .engine-wordmark");
+  assert.equal(await logos.count(), 2);
+  await logos.evaluateAll(images => Promise.all(images.map(image => image.decode())));
+  assert.notEqual(await logos.first().getAttribute("src"), await logos.last().getAttribute("src"));
   await page.locator('[data-engine="codex"]').last().click();
   await page.locator(".engine-trigger .spin").waitFor({ state: "detached" });
   const input = page.locator(".composer-textarea").first();
@@ -215,10 +226,16 @@ async function checkUI(page) {
   await input.press("Enter");
   await page.getByText("CODEX_REPLY", { exact: true }).first().waitFor();
   await trigger.click();
+  assert.match(await page.locator(".engine-menu").innerText(), /原对话保留|original chat/);
   await page.locator('[data-engine="grok"]').last().click();
   await input.fill("UI_GROK_TURN");
   await input.press("Enter");
   await page.getByText("GROK_REPLY", { exact: true }).first().waitFor();
+  for (const [id, name] of [["grok", "Grok Build"], ["codex", "Codex CLI"]]) {
+    const icon = page.locator(`.thread-engine[data-engine-id="${id}"] img`).first();
+    await icon.evaluate(image => image.decode());
+    assert.equal(await icon.getAttribute("alt"), name);
+  }
   await page.locator("aside").getByText("UI_CODEX_TURN", { exact: true }).first().click();
   await page.getByText("CODEX_REPLY", { exact: true }).first().waitFor();
   assert.match(await trigger.innerText(), /Codex/);

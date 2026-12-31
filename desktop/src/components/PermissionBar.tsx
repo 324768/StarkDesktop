@@ -4,6 +4,7 @@ import type { PermissionRequest } from "../types";
 import { useI18n } from "../i18n";
 import { engineNames, sessionEngine } from "../useChatEngine";
 import { CodexQuestions } from "./CodexQuestions";
+import { EngineLogo } from "./EngineLogo";
 
 export interface PermissionBarProps {
   request: PermissionRequest;
@@ -31,6 +32,7 @@ export const PermissionBar: React.FC<PermissionBarProps> = ({ request, source, o
   if (request.questions?.length) {
     return <CodexQuestions key={request.rpcId} request={request} source={source} onRespond={onRespond} />;
   }
+  const engine = sessionEngine(request.sessionId);
   const raw = request.toolCall?.rawInput;
   const command = raw?.variant === "Bash" && typeof raw.command === "string" ? raw.command : "";
   const title = command ? t("运行命令") : (request.toolCall?.title || request.toolCall?.kind || t("工具调用")).replace(
@@ -61,7 +63,7 @@ export const PermissionBar: React.FC<PermissionBarProps> = ({ request, source, o
       <div className="permission-header">
         <ShieldAlert size={15} />
         <span>
-          {engineNames[sessionEngine(request.sessionId)]} · {source && `${source} · `}{t("需要批准")} · {title.replace(/^Codex · /, "")}
+          <EngineLogo engine={engine} /> {engineNames[engine]} · {source && `${source} · `}{t("需要批准")} · {title.replace(/^Codex · /, "")}
         </span>
       </div>
 
