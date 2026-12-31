@@ -1182,8 +1182,9 @@ export interface BackendStatus {
 }
 
 export interface EngineUpdateState {
+  engine: ChatEngine;
   phase: "idle" | "checking" | "current" | "available" | "updating" | "staged" | "updated" | "error" | "deferred" | "rolled_back";
-  source: "local" | "team";
+  source: "local" | "team" | "official";
   auto: boolean;
   desktopVersion: string;
   engineVersion: string;
@@ -1791,12 +1792,12 @@ declare global {
       backendStatus: () => Promise<BackendStatus>;
       engineInfo: (engine: ChatEngine) => Promise<EngineInfo>;
       backendRestart: () => Promise<BackendStatus>;
-      engineUpdateStatus: () => Promise<EngineUpdateState>;
-      engineUpdateCheck: () => Promise<EngineUpdateState>;
-      engineUpdateConfigure: (patch: Partial<Pick<EngineUpdateState, "auto" | "source">>) => Promise<EngineUpdateState>;
-      engineUpdateApply: () => Promise<EngineUpdateState>;
-      engineUpdateDefer: () => Promise<EngineUpdateState>;
-      engineUpdateRollback: () => Promise<EngineUpdateState>;
+      engineUpdateStatus: (engine?: ChatEngine) => Promise<EngineUpdateState>;
+      engineUpdateCheck: (engine?: ChatEngine) => Promise<EngineUpdateState>;
+      engineUpdateConfigure: (patch: Partial<Pick<EngineUpdateState, "auto" | "source">>, engine?: ChatEngine) => Promise<EngineUpdateState>;
+      engineUpdateApply: (engine?: ChatEngine) => Promise<EngineUpdateState>;
+      engineUpdateDefer: (engine?: ChatEngine) => Promise<EngineUpdateState>;
+      engineUpdateRollback: (engine?: ChatEngine) => Promise<EngineUpdateState>;
       onEngineUpdate: (cb: (state: EngineUpdateState) => void) => () => void;
       onOpenEngineUpdates: (cb: () => void) => () => void;
       getCachedModels: () => Promise<ModelOption[]>;

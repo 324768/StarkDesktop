@@ -297,7 +297,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   ];
 
   const q = search.trim().toLowerCase();
-  const updateMatch = [t("引擎"), "grok-build", "Stark", t("版本")].some(label => label.toLowerCase().includes(q));
+  const updateMatch = [t("引擎"), "grok-build", "Grok Build", "Codex CLI", "Stark", t("版本")].some(label => label.toLowerCase().includes(q));
   const sliderMatch = !t("外观").toLowerCase().includes(q)
     && [t("滑条设置"), t("推理强度")].some((label) => label.toLowerCase().includes(q));
   const filteredGroups = groups

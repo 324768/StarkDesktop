@@ -45,7 +45,9 @@ Open the **Grok Build** / **Codex CLI** menu next to the plus button in the main
 - **Codex CLI** uses a local `codex app-server` process over stdio. It reads its own login, models and settings from the CLI environment (`CODEX_HOME`, normally `~/.codex`). For a first login, run `npm --prefix desktop run codex:login` from the repository root and refresh the engine. Codex uses workspace-write with on-request approvals, independent of the Grok approval mode.
 - Only Codex threads created by this desktop are listed. Their IDs, working directories and model selections are indexed in `~/.stark/codex-sessions.json`. Codex stores the transcripts. Removing a Codex thread archives it in Codex. Message rewind is currently available on Grok Build only.
 
-The desktop checks `STARK_CODEX_BIN`, then a release or debug build under `engines/codex/codex-rs/target`, then the project-local optional npm package, then a CLI on `PATH`. The matching official npm package and source are pinned to 0.175.0. The Grok binary override remains `STARK_BACKEND_BIN`.
+The desktop checks `STARK_CODEX_BIN`, then a verified Stark-managed Codex installation, then a release or debug build under `engines/codex/codex-rs/target`, then the project-local optional npm package, then a CLI on `PATH`. The optional npm package and the source submodule are pinned to the same stable version. The Grok binary override remains `STARK_BACKEND_BIN`.
+
+In **Settings → Application → About & Updates** (`设置 → 应用 → 关于与更新`), manage Grok Build and Codex CLI separately. Both default to reviewed team releases when a team key is bundled. Codex can also follow OpenAI’s stable npm channel directly. Changing sources pauses automatic installation until you enable it again. [Update and release instructions](.github/ENGINE.md) cover signing, review, restarts and rollback.
 
 To work on the Codex runtime itself, initialize its separate Rust workspace and build the CLI and code-mode host. Restart the desktop after compiling.
 
@@ -100,7 +102,7 @@ MCP servers, skills, plugins, hooks, headless mode, sandboxing, and more.
 | Path | Contents |
 |------|----------|
 | `desktop/` | **S.T.A.R.K. Desktop** native GUI application (Electron + React + TypeScript) |
-| `engines/codex/` | [OpenAI Codex](https://github.com/openai/codex) source submodule, pinned to `rust-v0.175.0` |
+| `engines/codex/` | [OpenAI Codex](https://github.com/openai/codex) source submodule pinned to the corresponding stable release |
 | `crates/codegen/xai-grok-pager-bin` | Composition-root package; builds the `xai-grok-pager` backend binary |
 | `crates/codegen/xai-grok-pager` | The TUI: scrollback, prompt, modals, rendering |
 | `crates/codegen/xai-grok-shell` | Agent runtime + leader/stdio/headless entry points |

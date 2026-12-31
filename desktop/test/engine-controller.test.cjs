@@ -89,7 +89,7 @@ function fixture(t, { external = "", supported = true } = {}) {
     return win;
   }
   function call(win, action = "status", frame = win.webContents.mainFrame, ...args) {
-    return handlers.get("engine:" + action)({ sender: win.webContents, senderFrame: frame }, ...args);
+    return handlers.get(action.startsWith("codex-update:") ? action : "engine:" + action)({ sender: win.webContents, senderFrame: frame }, ...args);
   }
   const bridge = { ensureStarted: async () => ({ protocolVersion: 1 }), shutdown() {} };
   return { call, add, windows, created, notices, controller, file, repoRoot, bridge, electron,
@@ -105,9 +105,12 @@ test("all engine IPC actions are restricted to a registered Stark main frame", t
   closed.destroyed = true;
   const unrelated = view();
   assert.equal(f.call(main).desktopVersion, "test");
+  assert.equal(f.call(main).engine, "grok");
+  assert.equal(f.call(main, "codex-update:status").engine, "codex");
   for (const action of ["status", "check", "configure", "apply", "defer", "rollback"]) {
     for (const win of [remote, dev, closed, unrelated]) {
       assert.throws(() => f.call(win, action), /主窗口/);
+      assert.throws(() => f.call(win, "codex-update:" + action), /主窗口/);
     }
     assert.throws(() => f.call(main, action, {}), /主窗口/);
   }
@@ -224,6 +227,16 @@ test("preload exposes actions and removable listeners without passing privileged
   stark.engineUpdateRollback();
   assert.deepEqual(invocations, [["engine:status"], ["engine:check"], ["engine:configure", { auto: false }],
     ["engine:apply"], ["engine:defer"], ["engine:rollback"]]);
+  invocations.length = 0;
+  stark.engineUpdateStatus("codex");
+  stark.engineUpdateCheck("codex");
+  stark.engineUpdateConfigure({ source: "official" }, "codex");
+  stark.engineUpdateApply("codex");
+  stark.engineUpdateDefer("codex");
+  stark.engineUpdateRollback("codex");
+  assert.deepEqual(invocations, [["codex-update:status"], ["codex-update:check"],
+    ["codex-update:configure", { source: "official" }], ["codex-update:apply"],
+    ["codex-update:defer"], ["codex-update:rollback"]]);
   const received = [];
   const off = stark.onEngineUpdate((...args) => received.push(args));
   const close = stark.onOpenEngineUpdates((...args) => received.push(args));

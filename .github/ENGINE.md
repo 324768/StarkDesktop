@@ -10,7 +10,26 @@
 4. 先配置好密钥，再将公钥与工作流经审核合入 `dev`。公钥文件变动会自动触发首次签发。若仅使用环境变量分发公钥，或要手动验证，从 [Release Stark engine](https://github.com/324768/StarkDesktop/actions/workflows/release-engine.yml) 选择 **Run workflow**，分支选 `dev`。保持 `publish` 未勾选时只验证构建，勾选时会签发。已发布的相同提交无需重复运行。
 5. 在桌面端设置中选择团队引擎并检查更新。确保使用带有团队公钥的客户端。只要新版已通过签名、文件摘要与版本检查，它就可以在下次启动时接受 ACP 连接验证。安装过程中不应手动替换正在使用的可执行文件。
 
-## 日常流程
+## Codex CLI
+
+桌面端在「设置 → 应用 → 关于与更新」分别显示 Grok Build 和 Codex CLI。每个引擎独立保存来源、开关、检查时间、推迟记录、待安装版本和回退版本。两个引擎同时更新时，只需完全退出并重新打开一次。更新不会改写用户的全局 npm 包、工作目录或登录配置。
+
+### 团队发布
+
+- [Sync Codex CLI into Stark](https://github.com/324768/StarkDesktop/actions/workflows/sync-codex.yml) 按 UTC 00、06、12、18 时的第 37 分钟检查 [OpenAI 官方 npm 包](https://www.npmjs.com/package/@openai/codex) 的 latest 稳定版，并核对 [官方源码](https://github.com/openai/codex) 的 `rust-vX.Y.Z` 标签。也可在 `dev` 手动运行。它会在 `sync/codex-X.Y.Z` 更新 npm 依赖、锁文件中的六个平台包及 `engines/codex` 子模块指针。不会自动合并。
+- macOS ARM64 和 Windows x64 使用锁文件安装官方包，禁止执行安装脚本，检查 CLI 版本并运行真实的 app-server 连接测试。验证通过后提交 PR。若仓库禁止 Actions 创建 PR，工作流会在 Issues 提醒维护者，并提供手动创建 PR 的链接。
+- [Release Stark Codex CLI](https://github.com/324768/StarkDesktop/actions/workflows/release-codex.yml) 在首次合入或依赖更新后核对已审核的源码标签、版本和 npm 包摘要，重新验证两种平台。可从 `dev` 手动运行，勾选 `publish` 才会签发。独立发布任务沿用 `stark-engine` 环境的签名密钥，将 `stark-codex.json` 和 `stark-codex.json.sig` 一起发布为 `stark-codex-X.Y.Z`。已发布版本不覆盖。发布的清单包含两个已测平台对应的 SHA-512 摘要。
+- 桌面端默认使用「Stark 团队签名」，先验证签名、引擎标识、版本及平台，再从固定的 npm 官方地址下载清单指定的原始包。首次正式发布前继续使用当前引擎。签名或网络失败时不会自动改用其他来源。
+
+### 直接跟随官方稳定版
+
+在 Codex CLI 更新来源中选择「OpenAI 官方稳定版」，再按需打开自动更新。此选项直接读取 npm 的 latest 和对应平台元数据，跳过团队审核。只接受形如 X.Y.Z 的稳定版，按数字比较版本，避免自动降级。适用于官方包支持的 macOS、Windows 和 Linux 的 x64 与 ARM64 版本。
+
+两种来源都会在使用前核对包的 SHA-512，保留官方配套工具和资源，并检查 `codex --version`。重新打开 Stark 时核验整个安装目录，通过 app-server 初始化和 `account/read` 检查后才通知更新成功。无需为更新登录 Codex。出现错误会尝试恢复原版，并暂停自动安装。显式设置 `STARK_CODEX_BIN` 时暂停 Codex 更新，不影响 Grok。
+
+在仓库根目录运行 `node .github/scripts/codex-source.cjs preview` 可查询最新版本及源码标签。维护者可用 `node .github/scripts/codex-source.cjs bump X.Y.Z` 在干净的独立分支准备并暂存升级。运行 `npm ci --prefix desktop` 后可执行 `node --test .github/scripts/codex.test.cjs desktop/test/codex-*.test.cjs`。如需编译 Codex 源码，先运行 `git submodule update --init --depth 1 -- engines/codex`。
+
+## Grok Build 日常流程
 
 - [Sync Grok Build into Stark](https://github.com/324768/StarkDesktop/actions/workflows/sync-grok.yml) 在 UTC 00、06、12、18 时的第 17 分钟计划检查，也可从 `dev` 手动启动。比较 [官方 main](https://github.com/xai-org/grok-build/tree/main) 的完整 Git 提交与 `dev` 历史。`SOURCE_REV` 指向官方内部源版本，只用来交叉检查。上游已合入时跳过。
 - 有新版时，工作流在 `sync/grok-build-<官方提交>` 准备双父提交，不会向 `dev` 或个人开发分支直接推送。macOS ARM64 和 Windows x64 均通过锁定依赖构建、版本检查、桥接单元测试和真实 ACP 握手后，才创建发往 `dev` 的 PR 并提醒仓库所有者。验证在同一运行内完成，不依赖机器人创建 PR 后再触发 CI。
@@ -27,7 +46,7 @@
 - 未配置密钥时可验证构建，发布会停止。标签已存在时不覆盖。上传中断时先检查同标签草稿及其附件，排查后再重试。桌面端只读取已公开的正式发布。
 - 在 macOS 或 Linux 上可用 `node --test .github/scripts/engine.test.cjs` 离线检查模拟 Git 同步、冲突、签名及桌面端互通。用 `actionlint .github/workflows/*.yml` 检查工作流语法。以上离线检查不会发布或签署真实引擎。
 
-## 桌面端设置
+## Grok Build 桌面端设置
 
 打开「设置 → 应用 → 关于与更新」。桌面版本来自应用的 `package.json`，运行中的引擎版本来自实际程序的 `version --json`。这里独立更新 Rust 引擎，Electron 界面仍需跟随应用本身升级。首次使用此功能时应先获取含更新功能的 Stark 版本。
 

@@ -5586,7 +5586,10 @@ app.whenReady().then(async () => {
 
   // Complete any pending switch before new sessions, remote requests or bots
   // can access the application. No live conversation is interrupted.
-  await engineUpdates.activate(bridge, () => syncProviderHeaderProxyRoutes());
+  await Promise.all([
+    engineUpdates.activate(bridge, () => syncProviderHeaderProxyRoutes()),
+    engineUpdates.activateCodex(codex.engine),
+  ]);
   registerIpc();
   const bootConnState = connectionsService.getState();
   if (bootConnState.server.autoStart || bootConnState.pairedDevices.length > 0) {
@@ -5610,7 +5613,7 @@ app.whenReady().then(async () => {
   bridge.ensureStarted().catch(() => {
     broadcast("acp:status-changed", bridge.getStatus());
   });
-  engineUpdates.schedule(bridge.binaryPath);
+  engineUpdates.schedule(bridge.binaryPath, codex.engine.binaryPath);
 
   app.on("activate", () => {
     if (windows.size === 0) createWindow();

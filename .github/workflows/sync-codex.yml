@@ -1,0 +1,78 @@
+name: Sync Codex CLI into Stark
+on:
+  schedule:
+    - cron: '37 */6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: stark-codex-sync
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    if: github.repository == '324768/StarkDesktop' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+      issues: read
+    outputs:
+      candidate: ${{ steps.sync.outputs.candidate }}
+      branch: ${{ steps.sync.outputs.branch }}
+      version: ${{ steps.sync.outputs.version }}
+      upstream: ${{ steps.sync.outputs.upstream }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Pin stable official package digests and matching source tag
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/codex-source.cjs sync
+
+  verify:
+    needs: stage
+    if: needs.stage.outputs.candidate != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check-codex.yml
+    with:
+      commit: ${{ needs.stage.outputs.candidate }}
+
+  review:
+    needs: [stage, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: ${{ needs.stage.outputs.branch }}
+      CANDIDATE: ${{ needs.stage.outputs.candidate }}
+      UPSTREAM: ${{ needs.stage.outputs.upstream }}
+      VERSION: ${{ needs.stage.outputs.version }}
+    steps:
+      - name: Request manual review without merging
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)" = "$CANDIDATE"
+          link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/dev...$BRANCH?expand=1"
+          details="已在 Mac 和 Windows 上通过版本校验及 app-server 测试。官方源码 https://github.com/openai/codex/commit/$UPSTREAM ，已测提交 $CANDIDATE 。[查看运行记录]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+          if ! gh pr create --repo "$GITHUB_REPOSITORY" --base dev --head "$BRANCH" \
+            --title "Update Codex CLI to $VERSION" --body "@324768 请审核 Codex CLI $VERSION 。$details"; then
+            echo "::warning::请手动创建 PR $link"
+            echo "[请手动创建 Codex CLI $VERSION 的 PR]($link)" >> "$GITHUB_STEP_SUMMARY"
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "[Stark engine] Review Codex CLI $VERSION" \
+              --body "@324768 请[检查改动并创建发往 dev 的 PR]($link)，处理后请关闭此 issue。$details"
+          fi
+
+  report:
+    needs: [stage, verify, review]
+    if: failure()
+    permissions:
+      issues: write
+    uses: ./.github/workflows/engine-alert.yml

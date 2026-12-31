@@ -2667,7 +2667,10 @@ export const App: React.FC = () => {
       grok.setModels(result.models);
       grok.select(target);
       // Keep drafts keyed to their original thread. An unsent new-chat draft stays visible.
-      if (activeSessionId && activeSessionRef.current === activeSessionId) handleNewThread(activeCwd);
+      if (activeSessionId && activeSessionRef.current === activeSessionId) {
+        choose("grok");
+        handleNewThread(activeCwd);
+      }
       return true;
     } catch {
       showToast(tr("切换模型失败，请重试。"));

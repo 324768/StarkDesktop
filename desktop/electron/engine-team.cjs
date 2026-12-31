@@ -25,13 +25,17 @@ function platformAsset(platform = process.platform, arch = process.arch) {
   return "stark-engine-" + platform + "-" + arch + (platform === "win32" ? ".exe" : "");
 }
 
-function verifyManifest(raw, signature, publicKey, tag, name = platformAsset()) {
+function readSignedManifest(raw, signature, publicKey) {
   const key = crypto.createPublicKey(publicKey);
   if (key.asymmetricKeyType !== "ed25519" ||
       !crypto.verify(null, raw, key, Buffer.from(signature.toString().trim(), "base64"))) {
     throw new Error("团队引擎签名校验失败，已取消更新");
   }
-  const data = JSON.parse(raw.toString("utf8"));
+  return JSON.parse(raw.toString("utf8"));
+}
+
+function verifyManifest(raw, signature, publicKey, tag, name = platformAsset()) {
+  const data = readSignedManifest(raw, signature, publicKey);
   if (data?.schema !== 1 || !SHA.test(data.upstream) || !SHA.test(data.commit) ||
       tag !== "stark-engine-" + data.commit || !Array.isArray(data.assets)) {
     throw new Error("引擎清单与发布版本不匹配");
@@ -81,13 +85,13 @@ function assetUrl(tag, name) {
   return "https://github.com/" + REPO + "/releases/download/" + tag + "/" + name;
 }
 
-async function inspectTeam({ previous, signal, fetchImpl = fetch, publicKey = teamKey(), name = platformAsset() }) {
-  if (!publicKey) throw new Error("未配置团队签名公钥，请联系维护者或选择本地源码构建");
+async function fetchTeamManifest({ signal, fetchImpl, publicKey, tags, filename }) {
+  if (!publicKey) throw new Error("未配置团队签名公钥，请联系维护者或切换更新来源");
   const timeout = AbortSignal.any([signal, AbortSignal.timeout(45000)]);
   const list = await small(fetchImpl, "https://api.github.com/repos/" + REPO + "/releases?per_page=30", timeout, 4 * 1024 * 1024);
   const releases = JSON.parse(list.toString("utf8"));
   if (!Array.isArray(releases)) throw new Error("无法读取团队发布列表");
-  const release = releases.filter(r => !r.draft && !r.prerelease && TAG.test(r.tag_name))
+  const release = releases.filter(r => !r.draft && !r.prerelease && tags.test(r.tag_name))
     .sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at))[0];
   if (!release) {
     const error = new Error("团队尚未发布稳定版引擎");
@@ -96,11 +100,15 @@ async function inspectTeam({ previous, signal, fetchImpl = fetch, publicKey = te
   }
   const tag = release.tag_name;
   const [raw, signature] = await Promise.all([
-    small(fetchImpl, assetUrl(tag, MANIFEST), timeout, 32768),
-    small(fetchImpl, assetUrl(tag, MANIFEST + ".sig"), timeout, 1024),
+    small(fetchImpl, assetUrl(tag, filename), timeout, 32768),
+    small(fetchImpl, assetUrl(tag, filename + ".sig"), timeout, 1024),
   ]);
+  return { raw, signature, tag, publishedAt: Date.parse(release.published_at) };
+}
+
+async function inspectTeam({ previous, signal, fetchImpl = fetch, publicKey = teamKey(), name = platformAsset() }) {
+  const { raw, signature, tag, publishedAt } = await fetchTeamManifest({ signal, fetchImpl, publicKey, tags: TAG, filename: MANIFEST });
   const info = verifyManifest(raw, signature, publicKey, tag, name);
-  const publishedAt = Date.parse(release.published_at);
   if (!Number.isFinite(publishedAt) || (previous?.publishedAt && publishedAt < previous.publishedAt)) {
     throw new Error("拒绝安装较旧或日期不明的团队版本");
   }
@@ -135,4 +143,4 @@ async function downloadTeam({ candidate, outputDir, signal, fetchImpl = fetch, o
   return { ...candidate, binaryPath };
 }
 
-module.exports = { teamKey, platformAsset, verifyManifest, inspectTeam, downloadTeam };
+module.exports = { teamKey, readSignedManifest, fetchTeamManifest, platformAsset, verifyManifest, inspectTeam, downloadTeam };

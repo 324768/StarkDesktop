@@ -1,17 +1,19 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
+const updateChannel = engine => engine === "codex" ? "codex-update:" : "engine:";
+
 contextBridge.exposeInMainWorld("stark", {
   // App & State
   ...(process.platform === "win32" && {
     openApplicationMenu: () => ipcRenderer.invoke("window:application-menu"),
   }),
   getAppInfo: () => ipcRenderer.invoke("app:info"),
-  engineUpdateStatus: () => ipcRenderer.invoke("engine:status"),
-  engineUpdateCheck: () => ipcRenderer.invoke("engine:check"),
-  engineUpdateConfigure: patch => ipcRenderer.invoke("engine:configure", patch),
-  engineUpdateApply: () => ipcRenderer.invoke("engine:apply"),
-  engineUpdateDefer: () => ipcRenderer.invoke("engine:defer"),
-  engineUpdateRollback: () => ipcRenderer.invoke("engine:rollback"),
+  engineUpdateStatus: engine => ipcRenderer.invoke(updateChannel(engine) + "status"),
+  engineUpdateCheck: engine => ipcRenderer.invoke(updateChannel(engine) + "check"),
+  engineUpdateConfigure: (patch, engine) => ipcRenderer.invoke(updateChannel(engine) + "configure", patch),
+  engineUpdateApply: engine => ipcRenderer.invoke(updateChannel(engine) + "apply"),
+  engineUpdateDefer: engine => ipcRenderer.invoke(updateChannel(engine) + "defer"),
+  engineUpdateRollback: engine => ipcRenderer.invoke(updateChannel(engine) + "rollback"),
   onEngineUpdate: cb => {
     const handler = (_, state) => cb(state);
     ipcRenderer.on("engine:changed", handler);

@@ -1,5 +1,5 @@
 // The application owns engine selection. Updates never restart an in-flight
-// ACP process. Only the next launch may promote a prepared version.
+// engine process. Only the next launch may promote a prepared version.
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
@@ -43,15 +43,47 @@ function errorText(err) {
   return msg.split(/[\r\n]/)[0].replace(/https?:\/\/[^\s]+/g, "GitHub").slice(0, 200);
 }
 
+// The lifecycle is identical for the two engines. Each adapter owns its own
+// version format, installed layout, verification and protocol handshake.
+const grok = {
+  id: "grok", label: "Grok Build", override: "STARK_BACKEND_BIN", alternate: "local",
+  sources: { local: { inspect: inspectLocal, prepare: buildLocal }, team: { inspect: inspectTeam, prepare: downloadTeam } },
+  version: readVersion,
+  findUpstream: findBuiltUpstream,
+  validRevision: value => SHA.test(value),
+  validRecord: record => SHA.test(record.commit) && SHA.test(record.upstream),
+  payload: dir => path.join(dir, BINARY),
+  executable: file => file,
+  hash: fileHash,
+  handshake(result) {
+    if (result?.protocolVersion !== 1) throw new Error("引擎 ACP 协议不兼容");
+  },
+  prepared({ built, candidate, workDir }) {
+    if (!SHA.test(built.commit) || built.upstream !== candidate.latest || path.dirname(built.binaryPath) !== workDir) {
+      throw new Error("构建结果不匹配，请重新检查更新");
+    }
+    return built.binaryPath;
+  },
+  verifyHash({ candidate, source, sha256 }) {
+    if (source === "team" && sha256 !== candidate.sha256) throw new Error("下载后校验未通过");
+  },
+  validate({ built, version }) {
+    if (versionRe.exec(version)?.[1] !== built.commit.slice(0, 12)) throw new Error("引擎版本与构建提交不一致");
+    return { commit: built.commit, upstream: built.upstream, sourceCommit: built.sourceCommit, publishedAt: built.publishedAt };
+  },
+};
+
 class EngineUpdates {
   constructor({ repoRoot, stateDir, desktopVersion, emit = () => {}, external = false,
-    sources = { local: { inspect: inspectLocal, prepare: buildLocal }, team: { inspect: inspectTeam, prepare: downloadTeam } },
-    version = readVersion, delay = 60000, now = Date.now, trustedTeam = Boolean(teamKey()) }) {
+    profile = grok, sources = profile.sources, version = profile.version, delay = 60000, now = Date.now, trustedTeam = Boolean(teamKey()) }) {
+    this.profile = profile;
     this.repoRoot = repoRoot;
     this.external = external;
     // Separate checkouts may contain different local model/provider changes.
     const scope = crypto.createHash("sha256").update(path.resolve(repoRoot)).digest("hex").slice(0, 16);
     this.root = path.join(stateDir, "engines", scope);
+    // Keep the original Grok directory so existing managed installations survive.
+    if (profile.id !== "grok") this.root = path.join(this.root, profile.id);
     this.file = path.join(this.root, "state.json");
     this.emit = emit;
     this.sources = sources;
@@ -66,13 +98,15 @@ class EngineUpdates {
     } catch (err) {
       if (err.code !== "ENOENT") this.readError = true;
     }
-    const localAvailable = fs.existsSync(path.join(repoRoot, ".git")) && fs.existsSync(path.join(repoRoot, "Cargo.toml"));
-    const source = localAvailable && (this.data.source === "local" || (!trustedTeam && !this.data.source)) ? "local" : "team";
+    const localAvailable = profile.alternate === "local" && fs.existsSync(path.join(repoRoot, ".git")) && fs.existsSync(path.join(repoRoot, "Cargo.toml"));
+    this.alternate = profile.alternate === "local" && !localAvailable ? null : profile.alternate;
+    const source = this.alternate && (this.data.source === this.alternate || (!trustedTeam && !this.data.source))
+      ? this.alternate : "team";
     this.state = {
-      phase: this.readError ? "error" : "idle", source, desktopVersion, localAvailable, external,
+      engine: profile.id, phase: this.readError ? "error" : "idle", source, desktopVersion, localAvailable, external,
       auto: !external && (this.data.auto ?? (source === "team" && trustedTeam)),
       checkedAt: this.data.checkedAt || 0, engineVersion: "", upstream: "", latest: "",
-      message: external ? "正在使用 STARK_BACKEND_BIN 指定的引擎，自动安装已暂停" :
+      message: external ? "正在使用 " + profile.override + " 指定的引擎，自动安装已暂停" :
         this.readError ? "更新记录损坏，已使用默认引擎" : "尚未检查更新",
     };
   }
@@ -101,7 +135,7 @@ class EngineUpdates {
   publish(patch, title, body) {
     Object.assign(this.state, patch);
     const snapshot = this.status();
-    if (title) snapshot.notice = { id: crypto.randomUUID(), title, body: body || snapshot.message };
+    if (title) snapshot.notice = { id: crypto.randomUUID(), title: this.profile.label + " · " + title.replace("Stark 引擎", "引擎"), body: body || snapshot.message };
     if (!this.controller.signal.aborted) this.emit(snapshot);
     return this.status();
   }
@@ -110,15 +144,15 @@ class EngineUpdates {
   // directory and its contents must still match the digest recorded at staging.
   async binary(record) {
     if (!record) return null;
-    if (!/^[a-f0-9]{32}$/.test(record.slot) || !SHA.test(record.commit) || !SHA.test(record.upstream)) {
+    if (!/^[a-f0-9]{32}$/.test(record.slot) || !this.profile.validRecord(record)) {
       throw new Error("无效的引擎安装记录");
     }
     const dir = path.join(this.root, record.slot);
-    const file = path.join(dir, BINARY);
-    if (!(await fs.promises.lstat(dir)).isDirectory() || await fileHash(file) !== record.sha256) {
+    const file = this.profile.payload(dir);
+    if (!(await fs.promises.lstat(dir)).isDirectory() || await this.profile.hash(file) !== record.sha256) {
       throw new Error("引擎文件已损坏或被修改");
     }
-    return file;
+    return this.profile.executable(file);
   }
 
   // Called before any BrowserWindow or background session can start a task.
@@ -128,8 +162,7 @@ class EngineUpdates {
     const attempt = async record => {
       const filename = await this.binary(record);
       select(filename);
-      const result = await start();
-      if (result?.protocolVersion !== 1) throw new Error("引擎 ACP 协议不兼容");
+      this.profile.handshake(await start());
     };
     if (!staged && !active) return;
     try {
@@ -182,7 +215,7 @@ class EngineUpdates {
     if (!this.state.engineVersion) {
       this.probe = this.version(binary).then(async engineVersion => {
         const upstream = this.state.localAvailable && !this.external
-          ? await findBuiltUpstream(this.repoRoot, engineVersion, this.controller.signal) : "";
+          ? await this.profile.findUpstream(this.repoRoot, engineVersion, this.controller.signal) : "";
         this.publish({ engineVersion, ...(upstream ? { upstream } : {}) });
       }).catch(() => {});
     }
@@ -195,9 +228,9 @@ class EngineUpdates {
   configure({ source, auto } = {}) {
     if (this.external || this.data.staged || this.busy) return this.status();
     const changed = source !== undefined && source !== this.state.source;
-    if (changed && !(source === "team" || (this.state.localAvailable && source === "local"))) return this.status();
+    if (changed && source !== "team" && (!this.alternate || source !== this.alternate)) return this.status();
     const next = { source: source || this.state.source, auto: typeof auto === "boolean" ? auto : this.state.auto };
-    // Enabling local compilation is a separate opt-in from signed package updates.
+    // Changing the trust source requires opting in again to automatic updates.
     if (changed) next.auto = false;
     this.save({ ...next, ...(changed ? { deferred: null, checkedAt: 0 } : {}) });
     clearTimeout(this.timer);
@@ -221,22 +254,22 @@ class EngineUpdates {
     try {
       await this.probe;
       const result = await this.sources[source].inspect({ repoRoot: this.repoRoot, previous: this.data.active,
-        upstream: this.data.active?.upstream || this.state.upstream, signal: this.controller.signal });
+        currentVersion: this.state.engineVersion, upstream: this.data.active?.upstream || this.state.upstream, signal: this.controller.signal });
       this.controller.signal.throwIfAborted();
-      if (!SHA.test(result.latest)) throw new Error("无效的上游版本");
+      if (!this.profile.validRevision(result.latest)) throw new Error("无效的上游版本");
       const checkedAt = this.now();
       this.save({ checkedAt });
       this.candidate = result;
       const fields = { latest: result.latest, checkedAt,
         upstream: this.data.active?.upstream || (source === "local" ? result.upstream : this.state.upstream) };
       if (!result.available) return this.publish({ ...fields, phase: "current",
-        message: source === "local" ? "当前引擎或本地源码已包含最新官方提交" : "已是团队发布的最新版本" });
+        message: result.message || (source === "local" ? "当前引擎或本地源码已包含最新官方提交" : "已是团队发布的最新版本") });
       this.key = source + ":" + (result.commit || result.latest);
       if (this.data.deferred?.key === this.key && this.data.deferred.until > checkedAt) {
         return this.publish({ ...fields, phase: "deferred", message: "已暂缓此版本，仍可手动更新" });
       }
       const auto = this.state.auto;
-      const message = "检测到新引擎 " + result.latest.slice(0, 8) +
+      const message = "检测到新引擎 " + (result.version || result.latest.slice(0, 8)) +
         (auto ? "，将在 60 秒后自动准备更新，可在设置中暂缓" : "，可在设置中准备更新");
       if (auto) this.timer = setTimeout(() => this.apply(), this.delay);
       return this.publish({ ...fields, phase: "available", message }, "Stark 引擎有可用更新");
@@ -268,7 +301,8 @@ class EngineUpdates {
     const candidate = this.candidate;
     let workDir;
     const signal = this.controller.signal;
-    const start = source === "local" ? "即将从已提交的 Stark 源码构建引擎，当前会话不受影响" : "即将下载并校验团队引擎，当前会话不受影响";
+    const start = source === "official" ? "即将下载并校验 OpenAI 官方稳定版，当前会话不受影响" :
+      source === "local" ? "即将从已提交的 Stark 源码构建引擎，当前会话不受影响" : "即将下载并校验团队引擎，当前会话不受影响";
     this.publish({ phase: "updating", message: start }, "正在准备 Stark 引擎更新");
     try {
       fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
@@ -278,22 +312,19 @@ class EngineUpdates {
         candidate, signal, onProgress: message => this.publish({ message }),
       });
       signal.throwIfAborted();
-      if (!SHA.test(built.commit) || built.upstream !== candidate.latest || path.dirname(built.binaryPath) !== workDir) {
-        throw new Error("构建结果不匹配，请重新检查更新");
-      }
+      const payload = this.profile.prepared({ workDir, built, candidate });
       this.publish({ message: "正在验证引擎版本…" });
-      const sha256 = await fileHash(built.binaryPath);
-      if (source === "team" && sha256 !== candidate.sha256) throw new Error("下载后校验未通过");
+      const sha256 = await this.profile.hash(payload);
+      this.profile.verifyHash?.({ candidate, source, sha256 });
       const version = await this.version(built.binaryPath);
-      if (versionRe.exec(version)?.[1] !== built.commit.slice(0, 12)) throw new Error("引擎版本与构建提交不一致");
+      const metadata = this.profile.validate({ built, candidate, version });
       signal.throwIfAborted();
       const slot = crypto.randomBytes(16).toString("hex");
-      const target = { slot, sha256, version, source, commit: built.commit, upstream: built.upstream,
-        sourceCommit: built.sourceCommit, publishedAt: built.publishedAt };
+      const target = { slot, sha256, version, source, ...metadata };
       const folder = path.join(this.root, slot);
       fs.mkdirSync(folder, { mode: 0o700 });
       try {
-        fs.renameSync(built.binaryPath, path.join(folder, BINARY));
+        fs.renameSync(payload, this.profile.payload(folder));
         this.save({ staged: { target, rollback: false }, deferred: null });
       } catch (err) {
         fs.rmSync(folder, { recursive: true, force: true });

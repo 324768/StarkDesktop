@@ -4,10 +4,23 @@ const { Notification, ipcMain } = require("electron");
 const { resolveBackendBinary, selectManagedBackend } = require("./acp-bridge.cjs");
 const { EngineUpdates } = require("./engine-updates.cjs");
 
+const { codexProfile } = require("./codex-updates.cjs");
+
+async function checkedStart(start) {
+  let timer;
+  try {
+    return await Promise.race([start(), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("引擎启动验证超时")), 30000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function createEngineController({ repoRoot, stateDir, windows, createWindow, desktopVersion, silent }) {
   const renderer = pathToFileURL(path.join(__dirname, "../dist/index.html")).href;
   const notifications = new Set();
-  let startupNotice;
+  const startupNotices = new Map();
   let managed = null;
   const trusted = window => {
     if (window.isDestroyed()) return false;
@@ -26,7 +39,7 @@ function createEngineController({ repoRoot, stateDir, windows, createWindow, des
     const views = [...windows].filter(trusted);
     for (const win of views) win.webContents.send("engine:changed", state);
     if (!state.notice) return;
-    if (!views.length) startupNotice = state.notice;
+    if (!views.length) startupNotices.set(state.engine, state.notice);
     if (views.some(w => w.isFocused())) return;
     try {
       if (!Notification.isSupported()) return;
@@ -43,12 +56,16 @@ function createEngineController({ repoRoot, stateDir, windows, createWindow, des
   }
   const service = new EngineUpdates({ repoRoot, stateDir, desktopVersion, emit,
     external: Boolean(process.env.STARK_BACKEND_BIN?.trim()) });
-  function register() {
+  const codex = new EngineUpdates({ repoRoot, stateDir, desktopVersion, emit, profile: codexProfile,
+    external: Boolean(process.env.STARK_CODEX_BIN?.trim()) });
+  function registerService(channel, service) {
     const handlers = {
       status: () => {
         const snapshot = service.status();
-        if (startupNotice) snapshot.notice = startupNotice;
-        startupNotice = undefined;
+        if (startupNotices.has(snapshot.engine)) {
+          snapshot.notice = startupNotices.get(snapshot.engine);
+          startupNotices.delete(snapshot.engine);
+        }
         return snapshot;
       },
       check: () => service.check(),
@@ -58,12 +75,16 @@ function createEngineController({ repoRoot, stateDir, windows, createWindow, des
       rollback: () => service.rollback(),
     };
     for (const [name, handle] of Object.entries(handlers)) {
-      ipcMain.handle("engine:" + name, (event, ...args) => {
+      ipcMain.handle(channel + ":" + name, (event, ...args) => {
         const win = [...windows].find(w => trusted(w) && w.webContents === event.sender);
         if (!win || event.senderFrame !== event.sender.mainFrame) throw new Error("仅允许 Stark 主窗口管理引擎");
         return handle(...args);
       });
     }
+  }
+  function register() {
+    registerService("engine", service);
+    registerService("codex-update", codex);
   }
   function activate(bridge, onSelect) {
     return service.boot({
@@ -73,24 +94,30 @@ function createEngineController({ repoRoot, stateDir, windows, createWindow, des
         bridge.binaryPath = resolveBackendBinary(repoRoot);
         onSelect();
       },
-      start: async () => {
-        let timer;
-        try {
-          return await Promise.race([bridge.ensureStarted(), new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error("引擎启动验证超时")), 30000);
-          })]);
-        } finally {
-          clearTimeout(timer);
-        }
-      },
+      start: () => checkedStart(() => bridge.ensureStarted()),
       stop: () => bridge.shutdown(),
     });
   }
+  // Only called during startup, before any client has access to the transport.
+  function activateCodex(engine) {
+    const original = engine.binaryPath;
+    return codex.boot({
+      select(file) {
+        engine.binaryPath = file || original;
+        engine.transport.binaryPath = engine.binaryPath;
+      },
+      start: () => checkedStart(() => engine.transport.request("account/read", { refreshToken: false })),
+      stop: () => engine.shutdown(),
+    });
+  }
   return {
-    open, register, activate,
+    open, register, activate, activateCodex,
     isManaged: file => Boolean(managed && file === managed),
-    schedule: file => service.schedule(file),
-    dispose: () => service.dispose(),
+    schedule(file, codexFile) {
+      service.schedule(file);
+      codex.schedule(codexFile);
+    },
+    dispose() { service.dispose(); codex.dispose(); },
   };
 }
 
