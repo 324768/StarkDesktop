@@ -1096,6 +1096,14 @@ export interface PermissionRequest {
   rpcId: number;
   botSession?: boolean;
   sessionId?: string;
+  questions?: {
+    id: string;
+    header: string;
+    question: string;
+    isOther?: boolean;
+    isSecret?: boolean;
+    options?: { label: string; description: string }[] | null;
+  }[];
   toolCall?: {
     toolCallId?: string;
     title?: string;
@@ -1188,6 +1196,15 @@ export interface EngineUpdateState {
   localAvailable: boolean;
   external?: boolean;
   notice?: { id: string; title: string; body: string };
+}
+
+export type ChatEngine = "grok" | "codex";
+
+export interface EngineInfo extends BackendStatus {
+  models: ModelOption[];
+  currentModelId?: string;
+  error?: string;
+  account?: string;
 }
 
 export interface DirEntry {
@@ -1772,6 +1789,7 @@ declare global {
       botImportExternal: () => Promise<{ ok: boolean; imported: number; team?: BotTeamState; error?: string }>;
 
       backendStatus: () => Promise<BackendStatus>;
+      engineInfo: (engine: ChatEngine) => Promise<EngineInfo>;
       backendRestart: () => Promise<BackendStatus>;
       engineUpdateStatus: () => Promise<EngineUpdateState>;
       engineUpdateCheck: () => Promise<EngineUpdateState>;
@@ -1795,7 +1813,7 @@ declare global {
       deleteSession: (sessionId: string) => Promise<{ ok: boolean; error?: string }>;
       getSessionInfo: (sessionId: string) => Promise<any>;
       getSessionUsage: (sessionId: string) => Promise<any>;
-      newSession: (opts: { cwd: string } & BotSessionOptions) => Promise<any>;
+      newSession: (opts: { cwd: string; engine?: ChatEngine } & BotSessionOptions) => Promise<any>;
       loadSession: (opts: { sessionId: string; cwd: string }) => Promise<any>;
       readSessionHistory: (
         sessionId: string,
@@ -1805,7 +1823,12 @@ declare global {
       rewindSession: (opts: ConversationRewind & { text: string }) => Promise<{ ok: boolean; error?: string }>;
       cancelSession: (sessionId: string) => Promise<{ ok: boolean }>;
       setConfigOption: (opts: { sessionId: string; configId: string; value: any }) => Promise<any>;
-      respondPermission: (opts: { rpcId: number; optionId?: string; cancelled?: boolean }) => Promise<{ ok: boolean }>;
+      respondPermission: (opts: {
+        rpcId: number;
+        optionId?: string;
+        cancelled?: boolean;
+        answers?: Record<string, string[]>;
+      }) => Promise<{ ok: boolean }>;
       listMcp: (sessionId?: string) => Promise<McpServerItem[]>;
       listSkills: (cwd: string) => Promise<SkillItem[]>;
       listPlugins: (cwd: string) => Promise<PluginItem[]>;
@@ -2098,7 +2121,7 @@ declare global {
 
       onAcpNotification: (cb: (payload: { method: string; params: any }) => void) => () => void;
       onPermissionRequest: (cb: (payload: PermissionRequest) => void) => () => void;
-      onPermissionResolved: (cb: (rpcId: number) => void) => () => void;
+      onPermissionResolved: (cb: (payload: { rpcId: number }) => void) => () => void;
       onAgentRequest: (cb: (payload: { rpcId: number; method: string; params?: any }) => void) => () => void;
       onNotificationClicked: (cb: (payload: DesktopNotificationClickPayload) => void) => () => void;
       onBackendStatus: (cb: (payload: BackendStatus) => void) => () => void;

@@ -27,7 +27,10 @@ export const DataControlsSection: React.FC<DataControlsSectionProps> = ({
   onDeleteAllChats,
   onShowToast,
 }) => {
-  const { t } = useI18n();
+  const { t, resolvedLang } = useI18n();
+  const removeNotice = resolvedLang.startsWith("zh")
+    ? "列表中的 Grok Build 聊天将永久删除，无法撤销。Codex CLI 聊天会从列表移除，并在 Codex 中归档。"
+    : "Listed Grok Build chats will be permanently deleted. Codex CLI chats will be removed from the list and archived in Codex.";
   const cfg = useMemo<DataControlsConfig>(
     () => ({ ...DEFAULT_DATA_CONTROLS, ...(desktopState.dataControls || {}) }),
     [desktopState.dataControls]
@@ -185,7 +188,7 @@ export const DataControlsSection: React.FC<DataControlsSectionProps> = ({
       <div className="settings-row-line">
         <div>
           <div className="settings-row-label">{t("删除所有聊天")}</div>
-          <div className="settings-row-desc">{t("永久删除你的所有聊天")}</div>
+          <div className="settings-row-desc">{removeNotice}</div>
         </div>
         <button
           type="button"
@@ -333,7 +336,7 @@ export const DataControlsSection: React.FC<DataControlsSectionProps> = ({
                   ? t("重置 S.T.A.R.K. Work？")
                   : confirmAction === "archive_all"
                     ? t("归档所有聊天？")
-                    : t("永久删除所有聊天？")}
+                    : t("删除所有聊天")}
               </div>
               <button
                 type="button"
@@ -349,7 +352,7 @@ export const DataControlsSection: React.FC<DataControlsSectionProps> = ({
                 ? t("将清理本地截图缓存、草图、诊断日志及内置浏览器临时数据，不会删除你的项目源代码。")
                 : confirmAction === "archive_all"
                   ? t("所有当前会话将移至「已归档的聊天」，你随时可以恢复它们。")
-                  : t("此操作将永久删除本机所有历史聊天记录，且无法撤销。")}
+                  : removeNotice}
             </p>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
               <button

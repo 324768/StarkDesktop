@@ -1,0 +1,4 @@
+[submodule "engines/codex"]
+	path = engines/codex
+	url = https://github.com/openai/codex.git
+	shallow = true

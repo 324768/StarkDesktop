@@ -18,6 +18,7 @@ function renderer() {
     import { CodexMarkdown } from "./src/components/CodexMarkdown";
     function App() {
       const [value, onChange] = useState("");
+      const [engine, setEngine] = useState("grok");
       const [attachments, setFiles] = useState([]);
       const [isRunning, run] = useState(false);
       const [markdown, update] = useState(window.sample || "");
@@ -35,7 +36,10 @@ function renderer() {
         run(true); onChange(""); setFiles([]);
       };
       return <>
-        <Composer {...base} value={value} onChange={onChange} isRunning={isRunning} disabled={false}
+        <Composer {...base} value={value} onChange={onChange} isRunning={isRunning}
+          isNewChat engine={engine} onSelectEngine={window.testEngines ? setEngine : undefined}
+          disabled={window.testEngines && engine === "grok"}
+          codexInfo={{ running: true, binaryPath: "local", models: [] }}
           onSend={() => send("send")} onQueueMessage={x => send("queue", x)} onSteerMessage={x => send("steer", x)}
           onCancel={() => { window.calls.push({name:"stop"}); run(false); }} projects={[]} projectBranches={{}}
           plugins={[]} skills={[]} powertoolsEnabled powertoolsConfig={{longPasteToFile:true, longPasteThreshold:500}}
@@ -55,6 +59,9 @@ function renderer() {
 
 function mock(options) {
   Object.assign(window, { calls: [], toasts: [], held: {}, result: {}, ...options });
+  // Shortcut behavior is selected at module load. Pin the platform only for
+  // cases that exercise a specific OS, regardless of the host running Chrome.
+  if (options.platform) Object.defineProperty(navigator, "platform", { value: options.platform });
   const ipc = (name, fallback = { ok: true }) => async (...args) => {
     calls.push({ name, args });
     if (held[name]) return new Promise(resolve => { held[name] = resolve; });
@@ -165,7 +172,26 @@ test("voice stop and send uses current transcript; a late microphone grant relea
   assert.equal(await count(p,"release"), 1);
 });
 
-test("Ctrl+U picks once, no repeat, and Windows shortcut hint matches", {}, async p => {
+test("an offline Grok engine still allows switching, Escape, and macOS attachments", {
+  platform: "MacIntel", testEngines: true,
+}, async p => {
+  const trigger = p.locator(".engine-trigger");
+  await trigger.click();
+  await p.keyboard.press("Escape");
+  assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+  await trigger.click();
+  await p.locator('.engine-menu [data-engine="codex"]').click();
+  assert.match(await trigger.innerText(), /Codex CLI/);
+  await main(p).press("Meta+u");
+  assert.equal(await count(p, "pick"), 1);
+  await main(p).fill("keep this draft");
+  await trigger.click();
+  await p.locator('.engine-menu [data-engine="grok"]').click();
+  assert.equal(await main(p).inputValue(), "keep this draft");
+  assert.equal(await count(p, "send"), 0);
+});
+
+test("Ctrl+U picks once, no repeat, and Windows shortcut hint matches", {platform:"Win32"}, async p => {
   await main(p).press("Control+u");
   await key(main(p), { key:"u", ctrlKey:true, repeat:true });
   assert.equal(await count(p,"pick"),1);
@@ -173,7 +199,7 @@ test("Ctrl+U picks once, no repeat, and Windows shortcut hint matches", {}, asyn
   assert.equal(await p.locator(".shortcut-hint").first().textContent(), "Ctrl+U");
 });
 
-test("side IME, scoped Ctrl+U and Windows file-only message", {mode:"side"}, async p => {
+test("side IME, scoped Ctrl+U and Windows file-only message", {mode:"side", platform:"Win32"}, async p => {
   await side(p).fill("测试");
   await key(side(p), {keyCode:229});
   assert.equal(await count(p,"create"), 0);

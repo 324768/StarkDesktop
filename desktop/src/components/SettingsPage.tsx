@@ -88,6 +88,7 @@ import { renderPluginGlyph } from "./PluginsMarketplaceView";
 import { LanguagePicker } from "./LanguagePicker";
 import { PillSegmentedControl } from "./PillSegmentedControl";
 import { getLanguageMeta, useI18n } from "../i18n";
+import { engineNames, sessionEngine } from "../useChatEngine";
 
 function formatBytes(b: number): string {
   if (!b) return "0 B";
@@ -775,14 +776,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <div key={tItem.sessionId} className="settings-row-line">
                     <div>
                       <div className="settings-row-label">{tItem.title}</div>
-                      <div className="settings-row-desc">{tItem.cwd}</div>
+                      <div className="settings-row-desc">{engineNames[sessionEngine(tItem.sessionId)]} · {tItem.cwd}</div>
                     </div>
                     <div style={{ display: "flex", gap: 6 }}>
                       <button className="btn-secondary" onClick={() => onUnarchiveThread(tItem.sessionId)}>
                         {t("恢复")}
                       </button>
                       <button className="btn-danger-soft" onClick={() => onDeleteThread(tItem.sessionId)}>
-                        {t("永久删除")}
+                        {sessionEngine(tItem.sessionId) === "codex" ? t("移除") : t("永久删除")}
                       </button>
                     </div>
                   </div>

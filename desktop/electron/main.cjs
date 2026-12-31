@@ -57,6 +57,8 @@ if (process.platform === "win32" && !app.isPackaged) {
 const { AcpBridge, detectSystemProxyEnv, resolveBackendBinary } = require("./acp-bridge.cjs");
 const { createEngineController } = require("./engine-controller.cjs");
 const DESKTOP_VERSION = require("../package.json").version;
+const { CodexEngine, CODEX_PERMISSION_BASE } = require("./codex-engine.cjs");
+const { CodexSessions, codexLaunchOptions, isCodexSession, mergeSessions } = require("./codex-sessions.cjs");
 const gitService = require("./git-service.cjs");
 const { listWorkspaceFiles, readDirEntries, readTextFileSafe } = require("./file-service.cjs");
 const { TerminalService } = require("./terminal-service.cjs");
@@ -110,6 +112,7 @@ let registeredSkydiveShortcut = null;
 let lastCompanionActivity = { state: "idle", label: "" };
 let skydiveAutoUpdateTimer = null;
 let bridge = null;
+let codex = null;
 let botRuntime, chiefService;
 const terminalService = new TerminalService();
 const browserBridge = new BrowserBridge();
@@ -3299,6 +3302,21 @@ function registerIpc() {
   );
   ipcMain.handle("plugins:balance", () => pluginService.checkApiBalance());
 
+  // The engine is bound at creation. Subsequent calls route by session ID
+  // alone, even if the active window has since selected a different engine.
+  ipcMain.handle("engine:info", async (_, engine) => {
+    if (engine === "grok") {
+      await bridge.ensureStarted().catch(() => {});
+      return { ...bridge.getStatus(), models: readCachedModels() };
+    }
+    if (engine !== "codex") throw new Error("未知的聊天引擎。");
+    try {
+      return await codex.engine.info();
+    } catch (err) {
+      return { running: false, binaryPath: codex.engine.binaryPath, models: [], error: err.message };
+    }
+  });
+
   // --- ACP Agent Backend ---
   ipcMain.handle("acp:status", async () => {
     try {
@@ -3335,7 +3353,13 @@ function registerIpc() {
 
   ipcMain.handle("acp:list-sessions", async (_, limit = 60) => {
     const hidden = botService.botSessionIds();
-    const visible = rows => rows.filter(row => !hidden.has(row.sessionId)).slice(0, limit);
+    let codexRows = [];
+    try {
+      codexRows = codex.list();
+    } catch (err) {
+      console.warn("Cannot read the Codex thread index:", err.message);
+    }
+    const visible = rows => mergeSessions(rows.filter(row => !hidden.has(row.sessionId)), codexRows, limit);
     try {
       const res = await bridge.request("_x.ai/session/list", { limit: limit + Math.min(400, hidden.size) });
       return visible(res?.result?.sessions || res?.sessions || []);
@@ -3344,14 +3368,22 @@ function registerIpc() {
         const res = await bridge.request("session/list", {});
         return visible(res?.sessions || []);
       } catch {
-        return [];
+        return visible([]);
       }
     }
   });
 
-  ipcMain.handle("acp:delete-session", (_, sessionId) => deleteSessionCli(sessionId));
+  ipcMain.handle("acp:delete-session", (_, sessionId) =>
+    isCodexSession(sessionId) ? codex.remove(sessionId) : deleteSessionCli(sessionId)
+  );
 
   ipcMain.handle("acp:session-info", async (_, sessionId) => {
+    if (isCodexSession(sessionId)) {
+      const tokens = codex.usage.get(sessionId);
+      return tokens ? { data: { context: {
+        maxTokens: tokens.modelContextWindow, currentTokens: tokens.last?.totalTokens,
+      } } } : null;
+    }
     try {
       const res = await bridge.request("_x.ai/session/info", { sessionId });
       return res?.result || res || null;
@@ -3361,6 +3393,10 @@ function registerIpc() {
   });
 
   ipcMain.handle("acp:session-usage", async (_, sessionId) => {
+    if (isCodexSession(sessionId)) {
+      const usage = codex.usage.get(sessionId)?.total;
+      return usage ? { usage } : null;
+    }
     try {
       return await bridge.request("_x.ai/session/usage", { sessionId });
     } catch {
@@ -3371,6 +3407,8 @@ function registerIpc() {
   ipcMain.handle("acp:new-session", async (_, opts = {}) => {
     if (selectWorkspaceModel.pending()) throw Error("正在切换模型，请稍后再试。");
     if (opts.botSession || opts.deepSeekBot) return botRuntime.start(opts);
+    if (opts.engine === "codex") return codex.create({ ...opts, cwd: opts.cwd || REPO_ROOT });
+    if (opts.engine && opts.engine !== "grok") throw new Error("未知的聊天引擎。");
     const st = readDesktopState();
     const meta = buildAcpSessionMeta(st, {
       approvalMode: opts.approvalMode,
@@ -3410,6 +3448,7 @@ function registerIpc() {
 
   ipcMain.handle("acp:load-session", async (_, opts = {}) => {
     await pendingSessionConfig.get(opts.sessionId);
+    if (isCodexSession(opts.sessionId)) return codex.engine.loadSession(codex.get(opts.sessionId));
     const st = readDesktopState();
     const cached = sessionContextCache.get(opts.sessionId) || {};
     const sessionCwd = opts.cwd || REPO_ROOT;
@@ -3449,6 +3488,7 @@ function registerIpc() {
 
   const { trackPrompt, rewindSession, busy: workspaceBusy } = createSessionActions({
     ensureLoaded: async (sid) => {
+      if (isCodexSession(sid)) throw new Error("Codex 会话暂不支持撤回消息。");
       if (isTeamSession(sid)) throw new Error("团队会话不支持撤回消息。");
       await pendingSessionConfig.get(sid);
       await ensureAcpSessionLoaded(sid);
@@ -3465,6 +3505,7 @@ function registerIpc() {
   const sendDesktopPrompt = trackPrompt(async (opts) => {
     const sid = opts.sessionId;
     await pendingSessionConfig.get(sid);
+    if (isCodexSession(sid)) return codex.send(opts);
     await ensureAcpSessionLoaded(sid);
     const cached = sessionContextCache.get(sid);
     connectionsService.broadcastUserMessage(sid, opts.text, Date.now(), cached?.cwd || "");
@@ -3500,11 +3541,16 @@ function registerIpc() {
   });
 
   ipcMain.handle("acp:send-prompt", (_, opts = {}) => {
+    if (isCodexSession(opts.sessionId)) return sendDesktopPrompt(opts);
     if (selectWorkspaceModel.pending()) throw Error("正在切换模型，请稍后再试。");
     if (opts.botSession || opts.deepSeekBot || isBotSession(opts.sessionId)) return botRuntime.send(opts);
     return sendDesktopPrompt(opts);
   });
   ipcMain.handle("acp:cancel-session", async (_, sessionId) => {
+    if (isCodexSession(sessionId)) {
+      await codex.engine.cancel(sessionId);
+      return { ok: true };
+    }
     if (isBotSession(sessionId)) {
       await deepSeekBot.cancel(sessionId);
       return { ok: true };
@@ -3516,6 +3562,7 @@ function registerIpc() {
   async function applySessionOption(opts) {
     const sid = opts.sessionId;
     const normalizedVal = normalizeConfigOptionValue(opts.value);
+    if (isCodexSession(sid)) return codex.configure({ ...opts, value: normalizedVal });
     await ensureAcpSessionLoaded(sid);
     const applyConfig = async () => {
       const res = await bridge.request("session/set_config_option", {
@@ -3566,14 +3613,20 @@ function registerIpc() {
   ipcMain.handle("acp:set-config-option", (_, opts = {}) => queueSessionOption(opts));
 
   ipcMain.handle("acp:respond-permission", (_, opts = {}) => {
-    if (opts.rpcId < 0) return { ok: deepSeekBot.respond(opts) };
+    if (opts.rpcId >= CODEX_PERMISSION_BASE) return codex.engine.respondPermission(opts);
+    if (opts.rpcId < 0) {
+      const ok = deepSeekBot.respond(opts);
+      if (ok) broadcast("acp:permission-resolved", { rpcId: opts.rpcId });
+      return { ok };
+    }
     bridge.respondPermission(opts.rpcId, opts.optionId, opts.cancelled);
-    broadcast("acp:permission-resolved", opts.rpcId);
+    broadcast("acp:permission-resolved", { rpcId: opts.rpcId });
     connectionsService.notifyPermissionResolved(opts.rpcId);
     return { ok: true };
   });
 
   ipcMain.handle("acp:list-mcp", async (_, sessionId) => {
+    if (isCodexSession(sessionId)) return [];
     try {
       const res = await bridge.request("_x.ai/mcp/list", sessionId ? { sessionId } : {});
       return res?.result?.servers || res?.servers || [];
@@ -4254,6 +4307,7 @@ function registerIpc() {
   let remotePreferredEffort = "";
   let remoteWebSearchMode = "auto";
   function checkRemoteSession(id) {
+    if (isCodexSession(id)) throw new Error("Codex 会话仅在桌面端可用。");
     if (isTeamSession(id)) throw new Error("团队会话不在远程工作区中。");
   }
 
@@ -4487,16 +4541,18 @@ function registerIpc() {
       return { ok: true };
     },
     respondPermission: async (opts = {}) => {
+      if (opts.rpcId >= CODEX_PERMISSION_BASE) return { ok: false };
       bridge.respondPermission(opts.rpcId, opts.optionId, opts.cancelled);
-      broadcast("acp:permission-resolved", opts.rpcId);
+      broadcast("acp:permission-resolved", { rpcId: opts.rpcId });
       return { ok: true };
     },
     getGitStatus: async (cwd) => gitService.getStatus(cwd || REPO_ROOT),
   });
 
-  ipcMain.handle("acp:read-session-history", (_, sessionId, cwd) =>
-    readSessionHistoryFromDisk(sessionId, cwd)
-  );
+  ipcMain.handle("acp:read-session-history", (_, sessionId, cwd) => {
+    if (isCodexSession(sessionId)) return codex.engine.readHistory(codex.get(sessionId).sessionId);
+    return readSessionHistoryFromDisk(sessionId, cwd);
+  });
 
   ipcMain.handle("connections:get-state", () => connectionsService.getState());
   ipcMain.handle("connections:start-server", (_, port) => connectionsService.startServer(port));
@@ -5466,6 +5522,10 @@ app.whenReady().then(async () => {
   browserBridge.on("logs-updated", (payload) => broadcast("browser:logs-updated", payload));
 
   bridge = new AcpBridge(REPO_ROOT);
+  codex = new CodexSessions({
+    stateDir: STATE_DIR, broadcast,
+    engine: new CodexEngine(codexLaunchOptions(REPO_ROOT, detectSystemProxyEnv())),
+  });
   botRuntime = new BotRuntime({
     bridge, deepSeekBot, proxy: providerHeaderProxy, readStore: providerService.readProvidersStore, root: REPO_ROOT,
   });
@@ -5609,6 +5669,7 @@ app.on("before-quit", () => {
   browserBridge.stop();
   connectionsService.stopServer().catch(() => {});
   terminalService.killAll();
+  codex?.engine.shutdown();
   if (bridge) bridge.shutdown();
 });
 

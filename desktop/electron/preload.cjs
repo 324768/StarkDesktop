@@ -131,6 +131,7 @@ contextBridge.exposeInMainWorld("stark", {
   botImportExternal: () => ipcRenderer.invoke("bot:import-external"),
 
   // ACP Agent Backend
+  engineInfo: (engine) => ipcRenderer.invoke("engine:info", engine),
   backendStatus: () => ipcRenderer.invoke("acp:status"),
   backendRestart: () => ipcRenderer.invoke("acp:restart"),
   getCachedModels: () => ipcRenderer.invoke("acp:cached-models"),
@@ -335,7 +336,7 @@ contextBridge.exposeInMainWorld("stark", {
     return () => ipcRenderer.removeListener("acp:permission-request", handler);
   },
   onPermissionResolved: (cb) => {
-    const handler = (_, id) => cb(id);
+    const handler = (_, payload) => cb(typeof payload === "number" ? { rpcId: payload } : payload);
     ipcRenderer.on("acp:permission-resolved", handler);
     return () => ipcRenderer.removeListener("acp:permission-resolved", handler);
   },

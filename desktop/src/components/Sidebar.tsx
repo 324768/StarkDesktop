@@ -50,6 +50,7 @@ import type {
   BackendStatus,
   BotTeamState,
   CustomizableNavTab,
+  EngineInfo,
   LogoSeries,
   MainNavTab,
   ThreadSummary,
@@ -76,6 +77,7 @@ import { CompanionEggIcon } from "./CompanionSprite";
 import { SkydiveLaunchIcon } from "./SkydiveIcon";
 import { useI18n } from "../i18n";
 import { baseName, normPath } from "../projectPath";
+import { engineNames, sessionEngine } from "../useChatEngine";
 
 const ALL_CUSTOMIZABLE_TABS: CustomizableNavTab[] = [
   "automations",
@@ -160,6 +162,7 @@ interface SidebarProps {
   onImportExternalDsBot?: () => void;
   authInfo: AuthInfo | null;
   backendStatus: BackendStatus | null;
+  codexStatus?: EngineInfo | null;
   companyName: string;
   logoSeries?: LogoSeries;
   profile: UserProfile;
@@ -229,6 +232,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onImportExternalDsBot,
   authInfo,
   backendStatus,
+  codexStatus,
   companyName,
   logoSeries = "si",
   profile,
@@ -494,6 +498,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   );
 
   const renderThreadRow = (threadItem: ThreadSummary, keyPrefix: string) => {
+    const engine = sessionEngine(threadItem.sessionId);
     const rowKey = `${keyPrefix}-${threadItem.sessionId}`;
     const selected = threadItem.sessionId === activeSessionId && activeNav === "chat";
     const isCtxOpen = threadCtxMenu?.key === rowKey;
@@ -569,6 +574,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <Loader2 size={12.5} className="spin" style={{ color: "var(--accent-blue)", flexShrink: 0 }} />
         )}
         {datePrefix && <span className="pt-thread-date-prefix">{datePrefix}</span>}
+        {!isRenaming && (
+          <span className="thread-engine" data-engine-id={engine} title={engineNames[engine]}>
+            {engine === "codex" ? "Codex" : "Grok"}
+          </span>
+        )}
         {isRenaming ? (
           <input
             autoFocus
@@ -762,8 +772,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div style={{ padding: "8px 10px", fontSize: 12.5, color: "var(--text-secondary)" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 6 }}>
                 <span className={`status-dot ${backendStatus?.running ? "online" : "offline"}`} />
-                <span>{backendStatus?.running ? t("Agent 引擎在线") : t("Agent 引擎未连接")}</span>
+                <span>Grok Build · {backendStatus?.running ? t("Agent 引擎在线") : t("Agent 引擎未连接")}</span>
               </div>
+              {codexStatus !== undefined && (
+                <div className="engine-status">
+                  <span className={`status-dot ${codexStatus?.running && !codexStatus.error ? "online" : "offline"}`} />
+                  <span>Codex CLI · {codexStatus === null ? "…" : codexStatus.running && !codexStatus.error
+                    ? t("Agent 引擎在线") : t("Agent 引擎未连接")}</span>
+                </div>
+              )}
               {runningThreads.length === 0 ? (
                 <div style={{ color: "var(--text-muted)", fontSize: 12 }}>{t("当前无进行中的后台任务")}</div>
               ) : (
@@ -1787,7 +1804,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 whiteSpace: "nowrap",
               }}
             >
-              {authBusy === "login" ? t("等待浏览器授权") : !backendStatus?.running ? t("引擎离线")
+              Grok Build · {authBusy === "login" ? t("等待浏览器授权") : !backendStatus?.running ? t("引擎离线")
                 : authInfo?.error ? t("查看账号状态")
                 : authInfo?.hasAccount ? (authInfo.email || authInfo.firstName || t("已登录 xAI 账号"))
                 : t("登录 xAI 账号")}
@@ -1890,7 +1907,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <span className="menu-item-left">
                   <LogOut size={15} />
-                  <span>{t("退出登录")}</span>
+                  <span>{t("退出登录")} · Grok Build</span>
                 </span>
               </button>
             )}
