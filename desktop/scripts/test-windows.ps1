@@ -43,7 +43,7 @@ try {
     for ($round = 1; $round -le $Rounds; $round++) {
         Invoke-StarkCheck "types" node @("node_modules/typescript/bin/tsc", "--noEmit")
         Invoke-StarkCheck "build" npm.cmd @("run", "build")
-        Invoke-StarkCheck "unit" node @("--test", "--test-concurrency=2", "--test-reporter=spec", "test/*.test.cjs")
+        Invoke-StarkCheck "unit" node @("--test", "--test-concurrency=2", "--test-reporter=spec", "test/*.test.cjs", "test/*.test.mjs")
         Invoke-StarkCheck "chat" node @("test/workspace-chat-ui.smoke.cjs")
         Invoke-StarkCheck "freedive-ui" node @("test/freedive-ui.smoke.cjs")
         Invoke-StarkCheck "team" node @("test/chief-electron.smoke.cjs")

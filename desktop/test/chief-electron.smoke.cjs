@@ -294,6 +294,39 @@ async function checkWorkspaceDrafts(page, cwd) {
   console.log("workspace drafts are isolated when switching conversations");
 }
 
+async function checkSendDuringSwitch(page, fixture, app) {
+  // Hold one real renderer selection. Both Enter events occur before ACP acknowledges it.
+  await app.evaluate(({ app }) => {
+    const local = process.getBuiltinModule("module").createRequire(app.getAppPath() + "/package.json");
+    const { AcpBridge } = local("./electron/acp-bridge.cjs");
+    const original = AcpBridge.prototype.request;
+    AcpBridge.prototype.request = async function (method, params, timeout) {
+      if (method === "session/set_config_option" && params?.value === "smoke-writer") {
+        AcpBridge.prototype.request = original;
+        await new Promise(resolve => { globalThis.resumeSwitch = resolve; });
+      }
+      return original.call(this, method, params, timeout);
+    };
+  });
+  const marker = "VERIFY_WAITING_DRAFT";
+  const input = page.locator(".composer-textarea").first();
+  await page.locator(".ps-chip").first().click();
+  await page.locator(".ps-segment").click();
+  await page.locator(".ps-row").filter({ hasText: "smoke-writer" }).click();
+  await until(() => app.evaluate(() => !!globalThis.resumeSwitch), "model change", 5000);
+  await page.keyboard.press("Escape");
+  await input.fill(marker);
+  await input.press("Enter");
+  await input.press("Enter");
+  await app.evaluate(() => { globalThis.resumeSwitch(); delete globalThis.resumeSwitch; });
+  const sent = () => fixture.requests.filter(r => r.latest?.includes(marker));
+  await until(() => sent().length, "queued draft", 8000);
+  await page.locator(".om-action-btn.responding").waitFor({ state: "hidden" });
+  assert.equal(await page.locator(".msg-user-bubble").filter({ hasText: marker }).count(), 1);
+  assert.deepEqual(sent().map(r => r.model), ["smoke-writer"]);
+  console.log("Two Enter presses during model selection submitted the draft once");
+}
+
 async function checkTeam(page, fixture, app) {
   if ((await page.locator(".brand-switcher").innerText()).trim() !== "F.R.I.D.A.Y") {
     await page.locator(".brand-switcher").click();
@@ -577,6 +610,7 @@ async function main() {
     const workspaceId = process.argv.includes("--team") ? null : await checkIdentity(page, fixture, cwd, app);
     if (!process.argv.includes("--identity")) {
       if (workspaceId) await checkWorkspaceDrafts(page, cwd);
+      if (workspaceId) await checkSendDuringSwitch(page, fixture, app);
       assert.equal(await page.evaluate(dir => window.stark.gitBranchName(dir), cwd), "");
       await checkTeam(page, fixture, app);
       await page.evaluate(() => window.stark.backendRestart());

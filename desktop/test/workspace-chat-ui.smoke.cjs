@@ -14,6 +14,7 @@ function renderer() {
     import { Composer } from "./src/components/Composer";
     import { SideChatPane } from "./src/components/SideChatPane";
     import { MessageStream } from "./src/components/MessageStream";
+    import { UserMessageBody } from "./src/components/UserMessageBody";
     import { CodexMarkdown } from "./src/components/CodexMarkdown";
     function App() {
       const [value, onChange] = useState("");
@@ -24,6 +25,9 @@ function renderer() {
       const toast = msg => window.toasts.push(msg);
       const base = { activeCwd: "D:/fixture", models: [], selectedModel: "", reasoningEffort: "", approvalMode: "ask" };
       if (window.mode === "markdown") return <CodexMarkdown markdown={markdown} />;
+      if (window.mode === "revision") return <UserMessageBody
+        message={{ id: "user", text: "原稿", role: "user", timestamp: Date.now() }}
+        isRunning={false} laterTurns={1} onRevise={async (_, text) => { window.calls.push({ name:"revise", text }); }} />;
       if (window.mode === "messages") return <MessageStream isRunning={false} onShowToast={toast}
         messages={[{ id: "m", text: markdown, role: "assistant", timestamp: Date.now() }]} />;
       const send = (name, text = value) => {
@@ -98,6 +102,19 @@ test("IME Enter, legacy 229, auto-repeat and Shift+Enter", {}, async p => {
   await box.press("Shift+Enter");
   await box.press("Enter");
   assert.equal((await log(p, "send"))[0].text, "测试\n");
+});
+
+test("Windows IME cannot send or discard an edited message while composing", { mode:"revision" }, async p => {
+  await p.locator(".user-message-edit").click();
+  const editor = p.locator(".user-revision textarea");
+  await editor.fill("修改后的文案");
+  await key(editor, {ctrlKey:true, isComposing:true});
+  await key(editor, {ctrlKey:true, keyCode:229});
+  assert.equal(await count(p, "revise"), 0);
+  await key(editor, {key:"Escape", keyCode:229});
+  assert.equal(await editor.inputValue(), "修改后的文案");
+  await editor.press("Control+Enter");
+  assert.deepEqual(await log(p, "revise"), [{ name:"revise", text:"修改后的文案" }]);
 });
 
 test("real double click sends once without immediately stopping, then queue / steer / stop", {}, async p => {

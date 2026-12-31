@@ -263,6 +263,7 @@ export const App: React.FC = () => {
   const composerTextRef = useRef(composerText);
   composerTextRef.current = composerText;
   const revising = useRef(new Set<string>());
+  const sendingDrafts = useRef(new Set<string>());
   const [models, setModels] = useState<ModelOption[]>([]);
   const [selectedModel, setSelectedModel] = useState("");
   const [reasoningEffort, setReasoningEffort] = useState("");
@@ -1642,6 +1643,7 @@ export const App: React.FC = () => {
     if (!activeSessionId && sessionStart === "starting") return;
     const revision = opts?.revision;
     if (activeSessionId && revising.current.has(activeSessionId) && !revision) return;
+    if (activeSessionId && directText === undefined && sendingDrafts.current.has(activeSessionId)) return;
     const rawText = (directText ?? composerText).trim();
     const atts = revision ? revision.attachments || [] : opts?.attachments || pendingAttachments;
     const quotesToSend = revision ? revision.quotes || [] : directText ? [] : pendingQuotes;
@@ -1789,8 +1791,11 @@ export const App: React.FC = () => {
       }
 
       const sid = sessionId!;
+      // Reserve this draft before waiting for the model. Queued follow-ups supply their own text.
+      if (directText === undefined) sendingDrafts.current.add(sid);
       try {
-        await pendingSelection(sid);
+        const selection = pendingSelection(sid);
+        if (selection) await selection;
       } catch {
         restoreSelection(sid);
         if (sid === activeSessionRef.current) {
@@ -1972,6 +1977,7 @@ export const App: React.FC = () => {
     } finally {
       const sid = startingSession ? null : sessionId;
       if (sid) {
+        if (directText === undefined) sendingDrafts.current.delete(sid);
         setRunningSessions((prev) => ({ ...prev, [sid]: false }));
         refreshSessionTelemetry(sid);
 
@@ -2001,7 +2007,7 @@ export const App: React.FC = () => {
 
   const reviseUserMessage = async (message: ChatMessage, editedText?: string) => {
     const sid = activeSessionId;
-    if (!sid || runningSessions[sid] || revising.current.has(sid)) {
+    if (!sid || runningSessions[sid] || sendingDrafts.current.has(sid) || revising.current.has(sid)) {
       throw new Error(tr("请等待本轮回复结束，或先停止生成。"));
     }
     revising.current.add(sid);

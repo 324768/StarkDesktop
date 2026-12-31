@@ -47,7 +47,7 @@ function UndoDialog({ laterTurns, busy, disabled, error, onDismiss, onConfirm }:
       onClick={(event) => { if (event.target === event.currentTarget) onDismiss(); }}
       onKeyDown={(event) => {
         event.stopPropagation();
-        if (event.key === "Enter" && (event.nativeEvent.isComposing || event.repeat)) event.preventDefault();
+        if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat)) event.preventDefault();
       }}
     >
       <div className="user-undo-panel">
@@ -156,7 +156,7 @@ export function UserMessageBody({ message, isRunning, laterTurns, highlighted, o
       role="group"
       aria-label={t("编辑消息")}
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") {
           event.stopPropagation();
           dismiss();
