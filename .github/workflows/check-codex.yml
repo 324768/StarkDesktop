@@ -1,0 +1,41 @@
+name: Verify Codex CLI packages
+on:
+  workflow_call:
+    inputs:
+      commit:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    env:
+      COMMIT: ${{ inputs.commit }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install reviewed packages without executing install scripts
+        run: |
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          npm ci --prefix desktop --omit=dev --include=optional --ignore-scripts --no-audit --no-fund
+      - name: Verify pinned binary version and app-server protocol
+        run: |
+          node --test .github/scripts/codex.test.cjs desktop/test/codex-bridge.test.cjs desktop/test/codex-engine.test.cjs
+          node .github/scripts/codex-smoke.cjs

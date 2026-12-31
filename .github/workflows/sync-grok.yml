@@ -1,0 +1,81 @@
+name: Sync Grok Build into Stark
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: stark-grok-sync
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    if: github.repository == '324768/StarkDesktop' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+      issues: read
+    outputs:
+      candidate: ${{ steps.sync.outputs.candidate }}
+      branch: ${{ steps.sync.outputs.branch }}
+      upstream: ${{ steps.sync.outputs.upstream }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare official main and prepare an isolated merge
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/engine-source.cjs sync
+
+  # Validate here, without requiring another workflow to run on a bot-created PR.
+  verify:
+    needs: stage
+    if: needs.stage.outputs.candidate != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-engine.yml
+    with:
+      commit: ${{ needs.stage.outputs.candidate }}
+      upload: false
+
+  review:
+    needs: [stage, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      manual: ${{ steps.propose.outputs.manual }}
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Propose the tested commit without auto-merging
+        id: propose
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ needs.stage.outputs.branch }}
+          CANDIDATE: ${{ needs.stage.outputs.candidate }}
+          UPSTREAM: ${{ needs.stage.outputs.upstream }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)" = "$CANDIDATE"
+          if ! gh pr create --repo "$GITHUB_REPOSITORY" --base dev --head "$BRANCH" \
+            --title "Sync Grok Build $UPSTREAM" \
+            --body "@324768 两个平台构建和 ACP 检查通过，请审核后选择 Create a merge commit，保留官方历史。上游 https://github.com/xai-org/grok-build/commit/$UPSTREAM ，已测提交 $CANDIDATE 。结果 $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"; then
+            echo "::warning::已通过测试，请手动创建 PR $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/dev...$BRANCH?expand=1"
+            echo "manual=$UPSTREAM" >> "$GITHUB_OUTPUT"
+          fi
+
+  report:
+    needs: [stage, verify, review]
+    if: failure() || needs.review.outputs.manual != ''
+    permissions:
+      issues: write
+    uses: ./.github/workflows/engine-alert.yml
+    with:
+      review: ${{ needs.review.outputs.manual }}

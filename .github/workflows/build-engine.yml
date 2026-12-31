@@ -1,0 +1,79 @@
+name: Build and test Stark engines
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        required: true
+        type: string
+      upload:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            protoc: osx-aarch_64
+            digest: 2b8a3403cd097f95f3ba656e14b76c732b6b26d7f183330b11e36ef2bc028765
+            asset: stark-engine-darwin-arm64
+            suffix: ''
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            protoc: win64
+            digest: 57ea59e9f551ad8d71ffaa9b5cfbe0ca1f4e720972a1db7ec2d12ab44bff9383
+            asset: stark-engine-win32-x64.exe
+            suffix: .exe
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      CARGO_BUILD_JOBS: '2'
+      COMMIT: ${{ inputs.commit }}
+      ASSET: ${{ matrix.asset }}
+      ENGINE: engines/grok/target/release/xai-grok-pager${{ matrix.suffix }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify checkout and install pinned protoc
+        run: |
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          curl -fsSL --retry 3 -o protoc.zip "https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-${{ matrix.protoc }}.zip"
+          node -e "require('node:assert/strict').equal(require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync('protoc.zip')).digest('hex'), '${{ matrix.digest }}')"
+          unzip -q protoc.zip -d .protoc
+          node -e "console.log('PROTOC=' + require('node:path').resolve('.protoc/bin/protoc${{ matrix.suffix }}'))" >> "$GITHUB_ENV"
+      - name: Build native Stark runtime
+        working-directory: engines/grok
+        run: |
+          rustc -vV | grep -F 'host: ${{ matrix.target }}'
+          cargo build --locked --release -p xai-grok-pager-bin
+      - name: Check embedded commit and complete a real ACP handshake
+        run: |
+          node --test desktop/test/acp-bridge.test.cjs
+          node .github/scripts/engine-smoke.cjs "$ENGINE" "$COMMIT"
+          cp "$ENGINE" "$ASSET"
+      - if: inputs.upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0

@@ -1,0 +1,94 @@
+name: Release Stark Codex CLI
+on:
+  push:
+    branches: [dev]
+    paths:
+      - engines/codex
+      - desktop/package.json
+      - desktop/package-lock.json
+      - desktop/electron/engine-signing-public.pem
+      - .github/workflows/release-codex.yml
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Sign and publish the Codex CLI manifest after tests
+        type: boolean
+        default: false
+
+permissions: {}
+concurrency:
+  group: stark-codex-release
+  cancel-in-progress: false
+
+jobs:
+  source:
+    if: github.repository == '324768/StarkDesktop' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.pin.outputs.version }}
+      upstream: ${{ steps.pin.outputs.upstream }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check reviewed Git tag and lockfile against OpenAI packages
+        id: pin
+        env:
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+        run: node .github/scripts/codex-source.cjs release
+
+  verify:
+    needs: source
+    if: needs.source.outputs.version != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check-codex.yml
+    with:
+      commit: ${{ github.sha }}
+
+  publish:
+    needs: [source, verify]
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: stark-engine
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.source.outputs.version }}
+      TAG: stark-codex-${{ needs.source.outputs.version }}
+      UPSTREAM: ${{ needs.source.outputs.upstream }}
+    steps:
+      # No npm installation or downloaded executables in the signing job.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Sign the reviewed platform digests with the Stark team key
+        env:
+          STARK_ENGINE_SIGNING_KEY: ${{ secrets.STARK_ENGINE_SIGNING_KEY }}
+          STARK_ENGINE_PUBLIC_KEY: ${{ vars.STARK_ENGINE_PUBLIC_KEY }}
+        run: node .github/scripts/codex-source.cjs sign
+      - name: Publish only the signed manifest and its signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags origin refs/heads/dev
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
+          git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- .github .gitmodules engines/codex desktop/package.json desktop/package-lock.json desktop/electron
+          existing=$(git ls-remote origin "refs/tags/$TAG")
+          test -z "$existing" || { echo "::error::Codex tag already exists"; exit 1; }
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "Stark Codex CLI $VERSION" --notes "Codex https://github.com/openai/codex/commit/$UPSTREAM · Stark https://github.com/$GITHUB_REPOSITORY/commit/$GITHUB_SHA" \
+            stark-codex.json stark-codex.json.sig
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+
+  report:
+    needs: [source, verify, publish]
+    if: failure()
+    permissions:
+      issues: write
+    uses: ./.github/workflows/engine-alert.yml

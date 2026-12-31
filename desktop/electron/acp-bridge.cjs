@@ -65,14 +65,28 @@ function detectSystemProxyEnv() {
   return ensureLoopbackNoProxy(env);
 }
 
+// Selected once during startup, shared by the main and independent bot bridges.
+// Never follow a pending install from disk while the app is serving sessions.
+const managedBinaries = new Map();
+function selectManagedBackend(repoRoot, binary) {
+  if (binary) managedBinaries.set(repoRoot, binary);
+  else managedBinaries.delete(repoRoot);
+}
+
 function resolveBackendBinary(repoRoot) {
   // An explicit path or command is authoritative, including when it fails to launch.
   const override = process.env.STARK_BACKEND_BIN?.trim();
   if (override) return override;
+  if (managedBinaries.has(repoRoot)) return managedBinaries.get(repoRoot);
   const suffix = process.platform === "win32" ? ".exe" : "";
+  const binary = "xai-grok-pager" + suffix;
+  const target = path.join(repoRoot, "engines", "grok", "target");
   const candidates = [
-    path.join(repoRoot, "target", "release", "xai-grok-pager" + suffix),
-    path.join(repoRoot, "target", "debug", "xai-grok-pager" + suffix),
+    path.join(target, "release", binary),
+    path.join(target, "debug", binary),
+    // Checkouts upgraded from the original layout may still have a root build.
+    path.join(repoRoot, "target", "release", binary),
+    path.join(repoRoot, "target", "debug", binary),
     path.join(os.homedir(), ".grok", "bin", "grok" + suffix),
   ];
 
@@ -383,4 +397,4 @@ class AcpBridge extends EventEmitter {
   }
 }
 
-module.exports = { AcpBridge, detectSystemProxyEnv, resolveBackendBinary };
+module.exports = { AcpBridge, detectSystemProxyEnv, resolveBackendBinary, selectManagedBackend };

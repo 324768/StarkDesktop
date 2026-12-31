@@ -21,11 +21,14 @@ test.beforeEach((t) => {
   t.mock.method(childProcess, "spawn", () => { throw new Error("Unexpected spawn"); });
 });
 
-test("prefers explicit backend, release, debug, home installation, then PATH", (t) => {
-  const release = path.join(repo, "target", "release", "xai-grok-pager" + suffix);
-  const debug = path.join(repo, "target", "debug", "xai-grok-pager" + suffix);
+test("prefers explicit backend, Grok workspace, legacy build, home installation, then PATH", (t) => {
+  const binary = "xai-grok-pager" + suffix;
+  const release = path.join(repo, "engines", "grok", "target", "release", binary);
+  const debug = path.join(repo, "engines", "grok", "target", "debug", binary);
+  const legacyRelease = path.join(repo, "target", "release", binary);
+  const legacyDebug = path.join(repo, "target", "debug", binary);
   const installed = path.join(home, ".grok", "bin", "grok" + suffix);
-  const candidates = new Set([release, debug, installed]);
+  const candidates = new Set([release, debug, legacyRelease, legacyDebug, installed]);
   t.mock.method(fs, "existsSync", (file) => candidates.has(file));
   process.env.STARK_BACKEND_BIN = "custom-agent" + suffix;
   assert.equal(resolveBackendBinary(repo), process.env.STARK_BACKEND_BIN);

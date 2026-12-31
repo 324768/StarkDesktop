@@ -47,11 +47,11 @@
 3. `/remember 先给结论，再列数据` 会写入当前成员或群的长期记忆。`/new-part` 开启新一段对话，保留历史和记忆。修改记忆后可换段，让新会话读取最新内容。
 4. `/goal 完成本月店铺复盘` 在群里设置阶段目标。团队共享记忆可通过侧栏 **团队记忆** 编辑。对话、角色指令和相关记忆会发给参与回复的成员所使用的模型服务，请勿在共享记忆中存放密钥等私密资料。
 
-Windows 开发版把团队资料和聊天记录保存在 `D:\StarkDesktop-Data\.stark\bots`，把 DeepSeek 的独立后端会话保存在同级的 `deepseek-agent` 目录。删除成员后重新启动不会自动添加回来。
+Windows 开发版把团队资料和聊天记录保存在数据目录的 `.stark\bots` 下，把 DeepSeek 的独立后端会话保存在同级的 `deepseek-agent` 目录。删除成员后重新启动不会自动添加回来。
 
 ## 改完代码后如何运行
 
-在 PowerShell 中进入 `D:\StarkDesktop\desktop`。平时修改代码后，关闭现有开发窗口，再运行以下命令。它会重新构建前端并打开程序。
+在 PowerShell 中进入项目的桌面端目录，例如 `D:\Stark\desktop`。平时修改代码后，关闭现有开发窗口，再运行以下命令。它会重新构建前端并打开程序。
 
 ```powershell
 npm.cmd start
@@ -79,15 +79,20 @@ npm.cmd run build
 还需要一个支持 `agent --no-leader stdio` 的 Windows 后端。桌面端按以下顺序查找。
 
 1. 当前进程的 `STARK_BACKEND_BIN`。如果显式指定，启动失败时直接报告错误。
-2. 仓库中的 `target\release\xai-grok-pager.exe` 或 `target\debug\xai-grok-pager.exe`。
-3. 开发数据目录中的 `.grok\bin\grok.exe`。
-4. PATH 中的 `grok.exe`。
+2. 仓库中的 `engines\grok\target\release\xai-grok-pager.exe` 或 `engines\grok\target\debug\xai-grok-pager.exe`。
+3. 旧版项目根目录 `target` 下的 release 或 debug 构建。
+4. 开发数据目录中的 `.grok\bin\grok.exe`。
+5. PATH 中的 `grok.exe`。
+
+在仓库根目录运行 `npm.cmd --prefix desktop run build:grok` 可编译 Grok Build。Codex CLI 的独立源码位于 `engines\codex`，构建步骤见[项目说明](../README.md#choosing-a-chat-engine)。
 
 本机第一阶段使用签名验证通过的 Grok CLI 1.0.122 预编译版。要调试本仓库的 Rust 代码，需要单独构建并切换后端。使用其他兼容程序时，可以在运行 `npm.cmd start` 的同一个终端内设置 `$env:STARK_BACKEND_BIN`。
 
 ## 数据和首次登录
 
-Windows 开发版默认使用仓库同级的 `<仓库名>-Data` 目录。本机为 `D:\StarkDesktop-Data`。其中 `.stark` 保存桌面状态，`.grok` 保存后端配置和会话，`Electron` 保存浏览器及窗口数据。需要另开一份开发环境时，可在启动前指定 `STARK_DEV_HOME`。不要把这个目录加入 Git。
+Windows 开发版默认使用仓库同级的 `<仓库名>-Data` 目录，例如 `D:\Stark-Data`。其中 `.stark` 保存桌面状态，`.grok` 保存后端配置和会话，`Electron` 保存浏览器及窗口数据。需要另开一份开发环境时，可在启动前指定 `STARK_DEV_HOME`。不要把这个目录加入 Git。
+
+将已有仓库目录改名为 `Stark` 后，如需沿用原有数据，请将 `STARK_DEV_HOME` 指向原数据目录，并在新的 `desktop` 目录重新生成快捷方式。
 
 开发进程会把 `USERPROFILE` 和 `GROK_HOME` 指向开发数据目录及其中的 `.grok`，同时为 Git 保留原来的 `HOME`。这只影响程序及其子进程。它用来隔离配置，不限制程序访问其他目录。
 

@@ -5,11 +5,13 @@ import ReactDOM from "react-dom";
 import {
   ArrowUp,
   Check,
+  ChevronDown,
   CornerDownRight,
   Folder,
   GitFork,
   Laptop,
   Lightbulb,
+  Loader2,
   MessageCircle,
   MessageSquareText,
   Mic,
@@ -18,6 +20,7 @@ import {
   Pencil,
   PenTool,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Square,
@@ -29,6 +32,8 @@ import type {
   AppMode,
   ApprovalMode,
   ChatMessage,
+  ChatEngine,
+  EngineInfo,
   ExecMode,
   FollowUpMode,
   ModelOption,
@@ -43,9 +48,28 @@ import { ComposerGitBranchBar, ComposerTelemetryPill } from "./PowertoolsRuntime
 import { applyVoiceDictionary, normalizeVoiceConfig } from "../voice/voiceUtils";
 import { getLanguageMeta, useI18n } from "../i18n";
 import { baseName } from "../projectPath";
+import { engineNames } from "../useChatEngine";
+import { EngineLogo } from "./EngineLogo";
+
+const engineGuide = {
+  grok: {
+    zh: "用不同模型对比开发方案，用插件查资料，或在手机上继续对话。",
+    en: "Compare approaches across models, research with plugins, or continue on mobile.",
+  },
+  codex: {
+    zh: "沿用 Codex 的模型配置，排查故障、跨文件重构、补写测试或审查改动。",
+    en: "Use your Codex setup to debug, refactor across files, add tests, or review changes.",
+  },
+};
 
 interface ComposerProps {
   isNewChat: boolean;
+  engine?: ChatEngine;
+  onSelectEngine?: (engine: ChatEngine) => void;
+  engineLocked?: boolean;
+  codexInfo?: EngineInfo | null;
+  engineError?: string | null;
+  onRefreshEngine?: () => void;
   appMode?: AppMode;
   value: string;
   onChange: (v: string) => void;
@@ -162,6 +186,12 @@ const APPROVAL_OPTIONS: Array<{
 
 export const Composer: React.FC<ComposerProps> = ({
   isNewChat,
+  engine = "grok",
+  onSelectEngine,
+  engineLocked,
+  codexInfo,
+  engineError,
+  onRefreshEngine,
   appMode = "stark",
   value,
   onChange,
@@ -223,8 +253,11 @@ export const Composer: React.FC<ComposerProps> = ({
   onBranchSwitched,
   onShowToast,
 }) => {
-  const { t } = useI18n();
-  const [popover, setPopover] = useState<"none" | "add" | "approval" | "location" | "project">("none");
+  const { t, resolvedLang } = useI18n();
+  const zh = resolvedLang.startsWith("zh");
+  const [popover, setPopover] = useState<"none" | "add" | "approval" | "location" | "project" | "engine">("none");
+  const engineButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => { setPopover("none"); }, [sessionKey]);
   const [queueMenu, setQueueMenu] = useState<{ id: string; text: string; top: number; right: number } | null>(null);
   const queueMenuRef = useRef<HTMLDivElement>(null);
   const [locationFilter, setLocationFilter] = useState("");
@@ -717,7 +750,21 @@ export const Composer: React.FC<ComposerProps> = ({
 
   return (
     <div className="composer-outer">
-      <div className="composer-stack" ref={wrapRef}>
+      <div className="composer-stack" ref={wrapRef}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && popover === "engine") {
+            setPopover("none");
+            engineButton.current?.focus();
+          }
+        }}>
+        {engineError && (
+          <div className="engine-alert" role="alert">
+            <span>{engineError}</span>
+            <button type="button" className="btn-secondary" onClick={onRefreshEngine}>
+              <RefreshCw size={13} /> {t("刷新")}
+            </button>
+          </div>
+        )}
         {/* Powertools Auxiliary Strip — placed ABOVE env-tray so env-tray stays flush with composer-box (zero gap!) */}
         {showPowertoolsToolbar && (
           <div className="pt-composer-toolbar">
@@ -1161,7 +1208,49 @@ export const Composer: React.FC<ComposerProps> = ({
             </div>
           )}
 
-          {popover === "approval" && (
+          {popover === "engine" && onSelectEngine && (
+            <div className="popover-menu above engine-menu" role="group" aria-label={zh ? "选择引擎" : "Select engine"}>
+              <div className="engine-caption">{zh ? "对话引擎" : "Chat engine"}</div>
+              {(["grok", "codex"] as const).map((id) => (
+                <button key={id} type="button" className="menu-item" data-engine={id} autoFocus={id === engine}
+                  aria-pressed={engine === id} onClick={() => {
+                    setPopover("none");
+                    onSelectEngine(id);
+                    textareaRef.current?.focus();
+                  }}>
+                  <EngineLogo engine={id} wordmark />
+                  <span className="engine-option">
+                    <span className="engine-name">
+                      {engineNames[id]}
+                      {engine === id && <Check aria-hidden size={16} />}
+                    </span>
+                    <span className="engine-guide">{engineGuide[id][zh ? "zh" : "en"]}</span>
+                  </span>
+                </button>
+              ))}
+              <div className="menu-divider" />
+              <div className="engine-caption">
+                {isNewChat
+                  ? zh ? "新聊天默认使用所选引擎。" : "New chats will use the selected engine."
+                  : zh ? "切换后会在同一项目新建聊天。原对话保留，聊天记录不会带入新对话。" : "Switching starts a new chat in this project. Your original chat stays here and its history won’t carry over."}
+              </div>
+              {engine === "codex" && codexInfo?.running && !engineError && (
+                <div className="engine-details" title={codexInfo.binaryPath}>
+                  <span>
+                    {zh ? "已连接" : "Connected"}
+                    {codexInfo.account && " · "}
+                    {codexInfo.account === "chatgpt" ? "ChatGPT" : codexInfo.account === "apiKey"
+                      ? "API key" : codexInfo.account}
+                  </span>
+                  <button type="button" className="icon-btn" title={t("刷新")}
+                    onClick={() => { setPopover("none"); onRefreshEngine?.(); }}>
+                    <RefreshCw size={13} />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          {engine === "grok" && popover === "approval" && (
             <div className="popover-menu above" style={{ left: 26, width: 344, padding: "10px 8px" }}>
               <div style={{ padding: "2px 10px 8px", fontSize: 12.5, color: "var(--text-muted)" }}>
                 {t("应如何批准 S.T.A.R.K. 操作?")}
@@ -1352,13 +1441,23 @@ export const Composer: React.FC<ComposerProps> = ({
                 <Plus size={16} />
               </button>
 
-              <button
+              {onSelectEngine && (
+                <button ref={engineButton} type="button" disabled={engineLocked}
+                  className="engine-trigger" aria-expanded={popover === "engine"}
+                  title={zh ? "选择引擎" : "Select engine"}
+                  onClick={() => setPopover((p) => p === "engine" ? "none" : "engine")}>
+                  <EngineLogo engine={engine} />
+                  <span>{engineNames[engine]}</span>
+                  {engine === "codex" && !codexInfo ? <Loader2 className="spin" size={13} /> : <ChevronDown size={13} />}
+                </button>
+              )}
+              {engine === "grok" && <button
                 className={`access-pill-btn ${approvalMode === "full" ? "full" : ""} ${popover === "approval" ? "open" : ""}`}
                 onClick={() => setPopover((p) => (p === "approval" ? "none" : "approval"))}
                 title={t("默认操作审批策略")}
               >
                 {t(activeApproval.shortLabel)}
-              </button>
+              </button>}
             </div>
 
             <div className="composer-right">
@@ -1398,7 +1497,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 </div>
               )}
 
-              {!models.length && !providerModels?.length && onConfigureModels ? (
+              {engine === "codex" && !models.length ? null : !models.length && !providerModels?.length && onConfigureModels ? (
                 <button type="button" className="btn-secondary" onClick={onConfigureModels}>
                   {t("配置模型")}
                 </button>

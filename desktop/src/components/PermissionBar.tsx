@@ -2,10 +2,14 @@ import React from "react";
 import { ShieldAlert } from "lucide-react";
 import type { PermissionRequest } from "../types";
 import { useI18n } from "../i18n";
+import { engineNames, sessionEngine } from "../useChatEngine";
+import { CodexQuestions } from "./CodexQuestions";
+import { EngineLogo } from "./EngineLogo";
 
-interface PermissionBarProps {
+export interface PermissionBarProps {
   request: PermissionRequest;
-  onRespond: (rpcId: number, optionId?: string, cancelled?: boolean) => Promise<void>;
+  source?: string;
+  onRespond: (rpcId: number, optionId?: string, cancelled?: boolean, answers?: Record<string, string[]>) => Promise<void>;
 }
 
 function sanitizeOptionLabel(name: string, t: (k: string) => string): string {
@@ -21,10 +25,14 @@ function sanitizeOptionLabel(name: string, t: (k: string) => string): string {
   return branded;
 }
 
-export const PermissionBar: React.FC<PermissionBarProps> = ({ request, onRespond }) => {
+export const PermissionBar: React.FC<PermissionBarProps> = ({ request, source, onRespond }) => {
   const { t } = useI18n();
   const [busy, setBusy] = React.useState(false);
   const [expanded, setExpanded] = React.useState(false);
+  if (request.questions?.length) {
+    return <CodexQuestions key={request.rpcId} request={request} source={source} onRespond={onRespond} />;
+  }
+  const engine = sessionEngine(request.sessionId);
   const raw = request.toolCall?.rawInput;
   const command = raw?.variant === "Bash" && typeof raw.command === "string" ? raw.command : "";
   const title = command ? t("运行命令") : (request.toolCall?.title || request.toolCall?.kind || t("工具调用")).replace(
@@ -55,7 +63,7 @@ export const PermissionBar: React.FC<PermissionBarProps> = ({ request, onRespond
       <div className="permission-header">
         <ShieldAlert size={15} />
         <span>
-          {t("需要批准")} · {title}
+          <EngineLogo engine={engine} /> {engineNames[engine]} · {source && `${source} · `}{t("需要批准")} · {title.replace(/^Codex · /, "")}
         </span>
       </div>
 
