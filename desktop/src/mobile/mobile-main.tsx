@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "../styles/codex.css";
+import "../styles/power-slider.css";
 import "./mobile.css";
 import { MobileApp } from "./MobileApp";
 
@@ -8,6 +9,7 @@ import { MobileApp } from "./MobileApp";
 // work 100% natively in iOS Safari / Android Chrome without Electron IPC.
 if (typeof window !== "undefined" && !(window as any).stark) {
   const fallbackCopy = (text: string) => {
+    const previous = document.activeElement;
     const ta = document.createElement("textarea");
     ta.value = text;
     ta.setAttribute("readonly", "");
@@ -15,13 +17,17 @@ if (typeof window !== "undefined" && !(window as any).stark) {
     ta.style.opacity = "0";
     ta.style.pointerEvents = "none";
     document.body.appendChild(ta);
-    ta.select();
     try {
-      document.execCommand("copy");
+      ta.focus({ preventScroll: true });
+      ta.select();
+      ta.setSelectionRange(0, ta.value.length);
+      return document.execCommand("copy");
     } catch {
-      // ignore
+      return false;
+    } finally {
+      ta.remove();
+      if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
     }
-    document.body.removeChild(ta);
   };
 
   (window as any).stark = {
@@ -34,8 +40,7 @@ if (typeof window !== "undefined" && !(window as any).stark) {
       } catch {
         // fall through to execCommand fallback (e.g. HTTP LAN on iOS Safari)
       }
-      fallbackCopy(String(text || ""));
-      return { ok: true };
+      return { ok: fallbackCopy(String(text || "")) };
     },
   };
 }

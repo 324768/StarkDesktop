@@ -9,7 +9,6 @@ import {
   Crown,
   Folder,
   Info,
-  Loader2,
   Lock,
   Pencil,
   Scissors,
@@ -42,6 +41,7 @@ import {
   resolveBotInk,
 } from "./BotCharacter";
 import { CodexMarkdown } from "./CodexMarkdown";
+import { ThinkingStatus } from "./ThinkingStatus";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { stripMarkdownForNotification } from "../notifications/notificationUtils";
 import { useI18n } from "../i18n";
@@ -230,14 +230,7 @@ const BotMessageBubble = React.memo(function BotMessageBubble({ msg, onRetry, on
             style={{ marginLeft: 0, padding: "2px 0" }}
             onClick={() => setTraceOpen((v) => !v)}
           >
-            {msg.streaming ? (
-              <Loader2 size={12} className="spin" style={{ color: "var(--accent-blue)" }} />
-            ) : null}
-            <span>
-              {msg.streaming
-                ? "思考与执行中..."
-                : `思考与工具过程${msg.toolCalls?.length ? ` (${msg.toolCalls.length})` : ""}`}
-            </span>
+            <span>思考与工具过程{msg.toolCalls?.length ? ` (${msg.toolCalls.length})` : ""}</span>
             {traceOpen ? <ChevronDown size={12.5} /> : <ChevronRight size={12.5} />}
           </button>
         )}
@@ -271,13 +264,11 @@ const BotMessageBubble = React.memo(function BotMessageBubble({ msg, onRetry, on
           </div>
         )}
 
-        {msg.streaming && (msg.progress || !msg.text) && (
-          <div className="sbot-task-progress" role="status">
-            <Loader2 size={13} className="spin" />
-            {msg.progress || "正在生成回复…"}
-          </div>
+        {msg.streaming && !msg.error && msg.progress && (
+          <div className="sbot-task-progress" role="status">{msg.progress}</div>
         )}
         {msg.text && <CodexMarkdown markdown={msg.text} />}
+        {msg.streaming && !msg.error && !msg.text.trim() && <ThinkingStatus />}
 
         {msg.error && (
           <div

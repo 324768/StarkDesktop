@@ -10,10 +10,10 @@ import {
   ChevronDown,
   ChevronRight,
   Circle,
+  CircleDot,
   Copy,
   FileText,
   FoldVertical,
-  Loader2,
   MessageCircle,
   MessageSquareText,
   Mic,
@@ -34,6 +34,8 @@ import { CodexMarkdown, plainReplyText } from "./CodexMarkdown";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { QuoteDetailTrigger } from "./QuoteDetailPopover";
 import { PowertoolsOrbCanvas, inferPowertoolsOrbMode } from "./PowertoolsRuntime";
+import { ThinkingStatus } from "./ThinkingStatus";
+import { UserMessageBody } from "./UserMessageBody";
 import { speakWithPersona } from "../voice/voiceUtils";
 import { useI18n } from "../i18n";
 
@@ -591,7 +593,9 @@ function extractShellDetails(
   return { command, output, exitCode };
 }
 
-const ToolDetailRow: React.FC<{ tool: ToolCallItem }> = ({ tool }) => {
+const isToolRunning = (tool: ToolCallItem) => tool.status === "pending" || tool.status === "in_progress";
+
+const ToolDetailRow: React.FC<{ tool: ToolCallItem; live: boolean }> = ({ tool, live }) => {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [copiedShell, setCopiedShell] = useState(false);
@@ -604,7 +608,7 @@ const ToolDetailRow: React.FC<{ tool: ToolCallItem }> = ({ tool }) => {
   const hasBody = Boolean(inputStr || outputStr || cat === "cmd");
 
   const isFailed = tool.status === "failed";
-  const isRunning = tool.status !== "completed" && !isFailed;
+  const isRunning = live && isToolRunning(tool);
   const durSec =
     tool.durationMs && tool.durationMs >= 1000 ? Math.round(tool.durationMs / 1000) : 0;
 
@@ -643,9 +647,7 @@ const ToolDetailRow: React.FC<{ tool: ToolCallItem }> = ({ tool }) => {
         title={rowLabel}
       >
         <span className="codex-tool-step-icon">
-          {isRunning ? (
-            <Loader2 size={13.5} className="spin" style={{ color: "var(--accent-blue)" }} />
-          ) : isFailed && cat !== "cmd" ? (
+          {isFailed && cat !== "cmd" ? (
             <AlertCircle size={13.5} style={{ color: "var(--diff-del-fg)" }} />
           ) : (
             <StepIcon size={14} strokeWidth={1.5} />
@@ -707,19 +709,20 @@ const ToolDetailRow: React.FC<{ tool: ToolCallItem }> = ({ tool }) => {
  * e.g. "[>_] 已运行 14 条命令 ⌄"
  *      │ [>_] 已运行 pwd; git status --short ...
  */
-const CodexToolBatchRow: React.FC<{ tools: ToolCallItem[] }> = ({ tools }) => {
+const CodexToolBatchRow: React.FC<{ tools: ToolCallItem[]; live?: boolean }> = ({ tools, live = false }) => {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
 
   const counts = useMemo(() => {
-    const c = { edit: 0, read: 0, search: 0, cmd: 0, tool: 0 };
+    const c = { edit: 0, read: 0, search: 0, cmd: 0, tool: 0, runningCommand: false };
     for (const item of tools) {
-      c[classifyTool(item)] += 1;
+      const category = classifyTool(item);
+      c[category] += 1;
+      if (category === "cmd" && isToolRunning(item)) c.runningCommand = true;
     }
     return c;
   }, [tools]);
 
-  const anyRunning = tools.some((i) => i.status !== "completed" && i.status !== "failed");
   const parts: string[] = [];
   if (counts.edit > 0) {
     parts.push(
@@ -737,8 +740,10 @@ const CodexToolBatchRow: React.FC<{ tools: ToolCallItem[] }> = ({ tools }) => {
     );
   }
   if (counts.cmd > 0) {
-    parts.push(
-      counts.cmd === 1 ? t("已运行 1 条命令") : t("已运行 {n} 条命令", { n: counts.cmd })
+    const running = live && counts.runningCommand;
+    parts.push(counts.cmd === 1
+      ? t(running ? "正在执行 1 条命令" : "已运行 1 条命令")
+      : t(running ? "正在执行 {n} 条命令" : "已运行 {n} 条命令", { n: counts.cmd })
     );
   }
   if (counts.tool > 0) {
@@ -766,11 +771,7 @@ const CodexToolBatchRow: React.FC<{ tools: ToolCallItem[] }> = ({ tools }) => {
         onClick={() => setExpanded((v) => !v)}
       >
         <span className="codex-timeline-row-icon">
-          {anyRunning ? (
-            <Loader2 size={14} className="spin" style={{ color: "var(--accent-blue)" }} />
-          ) : (
-            <PrimaryIcon size={14.5} strokeWidth={1.5} />
-          )}
+          <PrimaryIcon size={14.5} strokeWidth={1.5} />
         </span>
         <span className="codex-timeline-row-label">{parts.join("  ")}</span>
         <span className="codex-row-chevron">
@@ -781,7 +782,7 @@ const CodexToolBatchRow: React.FC<{ tools: ToolCallItem[] }> = ({ tools }) => {
       {expanded && (
         <div className="codex-tool-batch-details">
           {tools.map((tc) => (
-            <ToolDetailRow key={tc.toolCallId} tool={tc} />
+            <ToolDetailRow key={tc.toolCallId} tool={tc} live={live} />
           ))}
         </div>
       )}
@@ -850,13 +851,14 @@ const CodexSubagentRow: React.FC<{
 
 const renderTimelineBlock = (
   block: AssistantTimelineBlock,
-  t: (k: string, v?: Record<string, string | number>) => string
+  t: (k: string, v?: Record<string, string | number>) => string,
+  live = false
 ) => {
   if (block.kind === "narration") {
     return <CodexMarkdown key={block.id} markdown={block.text} />;
   }
   if (block.kind === "tools") {
-    return <CodexToolBatchRow key={block.id} tools={block.tools} />;
+    return <CodexToolBatchRow key={block.id} tools={block.tools} live={live} />;
   }
   if (block.kind === "subagent") {
     return <CodexSubagentRow key={block.id} block={block} />;
@@ -990,13 +992,6 @@ const AssistantTurn: React.FC<{
   const prevStreamingRef = useRef<boolean>(Boolean(msg.streaming));
   const prevHasFinalRef = useRef<boolean>(false);
   const [thoughtFrozenMs, setThoughtFrozenMs] = useState<number | null>(null);
-  const [liveNowMs, setLiveNowMs] = useState<number>(() => Date.now());
-
-  useEffect(() => {
-    if (!msg.streaming || thoughtFrozenMs !== null) return;
-    const timer = window.setInterval(() => setLiveNowMs(Date.now()), 500);
-    return () => window.clearInterval(timer);
-  }, [msg.streaming, thoughtFrozenMs]);
 
   // Close action popovers on outside click
   useEffect(() => {
@@ -1138,12 +1133,13 @@ const AssistantTurn: React.FC<{
 
   const durationLabel = formatElapsedLabel(effectiveDurationMs);
 
-  const tailIsThought =
-    Boolean(msg.streaming) &&
-    (!msg.timeline?.length || msg.timeline[msg.timeline.length - 1]?.kind === "thought");
+  const tailIsThought = msg.timeline?.at(-1)?.kind === "thought";
+  const thinking = msg.streaming && !msg.error && (
+    !hasFinalOutput || tailIsThought || (hasLegacyTools && msg.toolCalls?.some(isToolRunning))
+  );
 
   // Smooth typewriter stream for live reasoning while thinking
-  const typedThought = useTypewriterText(rawThoughtText, Boolean(msg.streaming && rawThoughtText));
+  const typedThought = useTypewriterText(rawThoughtText, Boolean(thinking && liveThoughtOpen));
   const thoughtStillTyping = Boolean(msg.streaming && rawThoughtText && typedThought.length < rawThoughtText.length);
 
   // Auto-collapse live thinking preview and freeze real thinking duration as soon as final answer begins streaming
@@ -1154,14 +1150,6 @@ const AssistantTurn: React.FC<{
     }
     prevHasFinalRef.current = hasFinalOutput;
   }, [msg.streaming, hasFinalOutput, tailIsThought, msg.timestamp]);
-
-  const liveThoughtElapsedMs =
-    thoughtFrozenMs !== null ? thoughtFrozenMs : Math.max(0, liveNowMs - (msg.timestamp || liveNowMs));
-
-  const liveOrbMode = useMemo(
-    () => (msg.streaming && showThinkingOrb ? inferPowertoolsOrbMode([msg], true, false) : "solving"),
-    [msg, showThinkingOrb]
-  );
 
   // If the turn completed with tools/process but emitted no trailing summary text, show the process directly
   const effectiveTraceOpen = traceOpen || (!msg.streaming && !hasFinalOutput && hasProcessTrace);
@@ -1229,7 +1217,7 @@ const AssistantTurn: React.FC<{
             {entry.status === "completed" ? (
               <CheckCircle2 size={13} style={{ color: "var(--diff-add-fg)" }} />
             ) : entry.status === "in_progress" ? (
-              <Loader2 size={13} className="spin" style={{ color: "var(--accent-blue)" }} />
+              <CircleDot size={13} style={{ color: "var(--text-secondary)" }} />
             ) : (
               <Circle size={12} style={{ color: "var(--text-muted)" }} />
             )}
@@ -1242,39 +1230,27 @@ const AssistantTurn: React.FC<{
   return (
     <div className="msg-assistant">
       {msg.streaming ? (
-        /* LIVE STREAMING: shimmering 3D orb + collapsible thinking toggle pinned on the first line above the interleaved timeline */
         <>
-          {(tailIsThought || Boolean(rawThoughtText) || showThinkingOrb || msg.streaming) && (
-            <div className="codex-thinking-live">
-              <button
-                type="button"
-                className="codex-thinking-live-toggle"
-                onClick={() => {
-                  if (rawThoughtText) setLiveThoughtOpen((v) => !v);
-                }}
-                style={{ cursor: rawThoughtText ? "pointer" : "default" }}
-                title={rawThoughtText ? t("点击展开/收起实时思维链") : undefined}
-              >
-                {showThinkingOrb && (
-                  <span className="codex-thinking-orb-wrap" aria-hidden="true">
-                    <PowertoolsOrbCanvas mode={liveOrbMode} size={24} forceAnimate />
-                  </span>
-                )}
-                <span className={tailIsThought || liveOrbMode !== "composing" ? "codex-thinking-shimmer" : "codex-thinking-done-label"}>
-                  {liveOrbMode === "working"
-                    ? t("工具执行")
-                    : liveOrbMode === "searching"
-                      ? t("检索查阅")
-                      : liveOrbMode === "connecting"
-                        ? t("协作连接")
-                        : tailIsThought
-                          ? t("正在思考")
-                          : formatElapsedLabel(liveThoughtElapsedMs)}
-                </span>
-                {rawThoughtText &&
-                  (liveThoughtOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}
-              </button>
+          {visibleBlocks.length > 0 && (
+            <div className="codex-interleaved-stream">
+              {visibleBlocks.map((block) => renderTimelineBlock(block, t, true))}
+            </div>
+          )}
+          {hasLegacyTools && <CodexToolBatchRow tools={msg.toolCalls!} live />}
+          {!hasTimeline && msg.text && <CodexMarkdown markdown={msg.text} />}
+          {renderPlanBlock()}
 
+          {thinking && (
+            <div className="codex-thinking-live">
+              <div className="codex-thinking-live-row">
+                {showThinkingOrb && (
+                  <PowertoolsOrbCanvas mode={inferPowertoolsOrbMode([msg], true)} size={24} forceAnimate />
+                )}
+                <ThinkingStatus
+                  expanded={liveThoughtOpen}
+                  onToggle={rawThoughtText ? () => setLiveThoughtOpen((v) => !v) : undefined}
+                />
+              </div>
               {liveThoughtOpen && typedThought && (
                 <div className="codex-live-thought-body">
                   <CodexMarkdown markdown={typedThought} />
@@ -1285,20 +1261,6 @@ const AssistantTurn: React.FC<{
               )}
             </div>
           )}
-
-          {hasTimeline ? (
-            <div className="codex-interleaved-stream">
-              {visibleBlocks.map((block) => renderTimelineBlock(block, t))}
-            </div>
-          ) : (
-            <>
-              {msg.toolCalls && msg.toolCalls.length > 0 && (
-                <CodexToolBatchRow tools={msg.toolCalls} />
-              )}
-              {msg.text && <CodexMarkdown markdown={msg.text} />}
-            </>
-          )}
-          {renderPlanBlock()}
         </>
       ) : (
         /* COMPLETED TURN (Codex 1:1): fold entire intermediate timeline under "用时 Xs ›", show final summary cleanly below */
@@ -1638,6 +1600,7 @@ export const MessageStream: React.FC<{
   onUpdateQuote?: (id: string, comment: string) => void;
   onDeleteQuote?: (id: string) => void;
   onAskInSideChat?: (quoteText: string) => void;
+  onReviseUserMessage?: (message: ChatMessage, editedText?: string) => Promise<void>;
   onRegenerateMessage?: (assistantMessageId: string) => void;
   onViewAllChanges?: () => void;
   onInspectFileDiff?: (filePath: string) => void;
@@ -1658,6 +1621,7 @@ export const MessageStream: React.FC<{
   onUpdateQuote,
   onDeleteQuote,
   onAskInSideChat,
+  onReviseUserMessage,
   onRegenerateMessage,
   onViewAllChanges,
   onInspectFileDiff,
@@ -1810,6 +1774,11 @@ export const MessageStream: React.FC<{
           timestamp: m.timestamp,
         })),
     [messages]
+  );
+
+  const laterTurns = useMemo(
+    () => new Map(userTurns.map((turn, index) => [turn.id, userTurns.length - index - 1])),
+    [userTurns]
   );
 
   // DeepSeek-style streaming auto-scroll:
@@ -2098,10 +2067,6 @@ export const MessageStream: React.FC<{
                       {msg.quotes && msg.quotes.length > 0 && (() => {
                         const primaryQuote = msg.quotes[0];
                         const extraCount = msg.quotes.length - 1;
-                        const d = new Date(msg.timestamp || Date.now());
-                        const timeLabel = `${String(d.getHours()).padStart(2, "0")}:${String(
-                          d.getMinutes()
-                        ).padStart(2, "0")}`;
                         return (
                           <div className="sent-quotes-stack">
                             <QuoteDetailTrigger quotes={msg.quotes}>
@@ -2135,7 +2100,6 @@ export const MessageStream: React.FC<{
                                 )}
                               </div>
                             </QuoteDetailTrigger>
-                            {!displayUserText && <span className="sent-quote-time">{timeLabel}</span>}
                           </div>
                         );
                       })()}
@@ -2172,15 +2136,13 @@ export const MessageStream: React.FC<{
                           })}
                         </div>
                       )}
-                      {displayUserText && (
-                        <div
-                          className={`msg-user-bubble ${
-                            highlightedId === msg.id ? "msg-jump-highlight" : ""
-                          }`}
-                        >
-                          {displayUserText}
-                        </div>
-                      )}
+                      <UserMessageBody
+                        message={{ ...msg, text: displayUserText, attachments: parsedAtts }}
+                        isRunning={isRunning}
+                        laterTurns={laterTurns.get(msg.id) ?? 0}
+                        highlighted={highlightedId === msg.id}
+                        onRevise={onReviseUserMessage}
+                      />
                     </div>
                   </div>
                 </React.Fragment>

@@ -1168,8 +1168,8 @@ export const PowertoolsPage: React.FC<PowertoolsPageProps> = ({
               )}
 
               {renderSwitchRow(
-                t("摘要栏 3D 粒子进度球"),
-                t("在右侧摘要面板顶部展示实时 3D 粒子进度球（后台切走自动暂停零耗电）"),
+                t("3D 粒子进度球"),
+                t("在「正在思考」左侧和摘要面板顶部显示，切到后台时自动暂停"),
                 cfg.progressOrb,
                 (v) => onSaveConfig({ progressOrb: v })
               )}

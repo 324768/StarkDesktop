@@ -743,6 +743,7 @@ export interface DesktopState {
   customDockIcons?: CustomDockIcon[];
   welcomeLogoId?: string | null;
   welcomeLogoScale?: number;
+  effortSlider?: import("./components/effort/settings").EffortSliderSettings;
   customWelcomeLogos?: CustomWelcomeLogo[];
   appearance?: AppearanceConfig;
   voice?: VoiceConfig;
@@ -1040,6 +1041,13 @@ export type AssistantTimelineBlock =
     }
   | { id: string; kind: "compaction"; label: string };
 
+export interface ConversationRewind {
+  sessionId: string;
+  promptIndex: number;
+  promptCount: number;
+  clientId?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant" | "system" | "event";
@@ -1266,6 +1274,7 @@ export interface DiscoveredSshHost {
 
 export interface ConnectionsStatePayload {
   server: ConnectionsServerInfo;
+  activePairingId: string | null;
   pairedDevices: PairedRemoteDevice[];
   controlledDevices: ControlledPeerDevice[];
   sshHosts: SshHostItem[];
@@ -1274,8 +1283,11 @@ export interface ConnectionsStatePayload {
   sshConfigCount: number;
 }
 
+export type PairingAccessMode = "auto" | "lan" | "tailscale" | "tunnel" | "custom";
+
 export interface PairingSessionPayload {
-  ok: boolean;
+  ok: true;
+  id: string;
   code: string;
   pin: string;
   expiresAt: number;
@@ -1754,6 +1766,7 @@ declare global {
         cwd?: string
       ) => Promise<ChatMessage[]>;
       sendPrompt: (opts: { sessionId: string; text: string; cwd?: string } & BotSessionOptions) => Promise<any>;
+      rewindSession: (opts: ConversationRewind & { text: string }) => Promise<{ ok: boolean; error?: string }>;
       cancelSession: (sessionId: string) => Promise<{ ok: boolean }>;
       setConfigOption: (opts: { sessionId: string; configId: string; value: any }) => Promise<any>;
       respondPermission: (opts: { rpcId: number; optionId?: string; cancelled?: boolean }) => Promise<{ ok: boolean }>;
@@ -1940,8 +1953,9 @@ declare global {
       connectionsStartServer: (port?: number) => Promise<{ ok: boolean; preferredUrl?: string; error?: string }>;
       connectionsStopServer: () => Promise<{ ok: boolean }>;
       connectionsCreatePairing: (
-        accessMode?: "auto" | "lan" | "tailscale" | "tunnel" | "custom"
-      ) => Promise<PairingSessionPayload>;
+        accessMode?: PairingAccessMode,
+        renewId?: string
+      ) => Promise<PairingSessionPayload | { ok: false; reason: "inactive" }>;
       connectionsUpdateServerConfig: (patch: {
         port?: number;
         customPublicUrl?: string;
@@ -2074,7 +2088,7 @@ declare global {
       onSkydiveTaskEvent: (cb: (ev: { type: "log" | "step" | "say" | "confirm" | "cursor-state" | "exit"; state?: string; status?: string; step?: string; stream?: string; line?: string; text?: string; prompt?: string; confirmationId?: string; code?: number; error?: string; errorKind?: string; reply?: string; summary?: string }) => void) => () => void;
       onConnectionsUpdated: (cb: (state: ConnectionsStatePayload) => void) => () => void;
       onRemoteChatEvent: (
-        cb: (ev: {
+        cb: (ev: (ConversationRewind & { type: "session_rewound" }) | {
           type: "session_created" | "user_message" | "turn_done";
           sessionId: string;
           cwd?: string;

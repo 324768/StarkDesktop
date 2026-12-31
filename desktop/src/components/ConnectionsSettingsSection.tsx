@@ -29,11 +29,13 @@ import type {
   ControlledPeerDevice,
   DiscoveredSshHost,
   PairedRemoteDevice,
+  PairingAccessMode,
   PairingSessionPayload,
   SshHostItem,
 } from "../types";
 import { PillSegmentedControl } from "./PillSegmentedControl";
 import { useI18n } from "../i18n";
+import { watchPairingCountdown } from "../utils/pairingCountdown";
 
 interface ConnectionsSettingsSectionProps {
   onOpenSshTerminal: (host: SshHostItem) => void;
@@ -42,6 +44,20 @@ interface ConnectionsSettingsSectionProps {
 }
 
 type ConnTab = "this-mac" | "other-devices" | "ssh";
+
+function PairingCountdown({ expiresAt, onExpire }: { expiresAt: number; onExpire: () => void }) {
+  const { t } = useI18n();
+  const [seconds, setSeconds] = useState(() => Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000)));
+
+  useEffect(() => watchPairingCountdown(expiresAt, setSeconds, onExpire), [expiresAt, onExpire]);
+
+  const time = [Math.floor(seconds / 60), seconds % 60].map((n) => String(n).padStart(2, "0")).join(":");
+  return (
+    <span className="settings-row-desc" style={{ margin: 0, fontVariantNumeric: "tabular-nums" }}>
+      {t("6 位配对码 · {time} 后自动刷新", { time })}
+    </span>
+  );
+}
 
 // Exact Codex 2-device illustrations (Main Empty States)
 const PhoneToLaptopGlyph: React.FC = () => (
@@ -266,8 +282,10 @@ export const ConnectionsSettingsSection: React.FC<ConnectionsSettingsSectionProp
   // Modal 1: 控制这台 Mac (Step: intro = Image 1 -> pair = QR & Cross-Network Tunnel)
   const [thisMacModal, setThisMacModal] = useState<"closed" | "intro" | "pair">("closed");
   const [pairSession, setPairSession] = useState<PairingSessionPayload | null>(null);
-  const [pairAccessMode, setPairAccessMode] = useState<"auto" | "lan" | "tailscale" | "tunnel" | "custom">("auto");
-  const [pairBusy, setPairBusy] = useState(false);
+  const [pairRequest, setPairRequest] = useState<{ mode: PairingAccessMode; renewId?: string }>({ mode: "auto" });
+  const [pairError, setPairError] = useState(false);
+  const pairAccessMode = pairRequest.mode;
+  const pairBusy = !pairSession && !pairError;
   const [tunnelBusy, setTunnelBusy] = useState(false);
   const [customUrlDraft, setCustomUrlDraft] = useState("");
   const [showGatewayAdvanced, setShowGatewayAdvanced] = useState(false);
@@ -320,26 +338,66 @@ export const ConnectionsSettingsSection: React.FC<ConnectionsSettingsSectionProp
 
   useEffect(() => {
     loadState();
-    const unsub = window.stark.onConnectionsUpdated((next) => {
-      setState(next);
-    });
-    return () => unsub();
   }, [loadState]);
 
-  const enterPairingStep = async (mode: "auto" | "lan" | "tailscale" | "tunnel" | "custom" = "auto") => {
-    setThisMacModal("pair");
-    setPairAccessMode(mode);
-    setPairBusy(true);
-    try {
-      const res = await window.stark.connectionsCreatePairing(mode);
-      if (res?.ok) {
-        setPairSession(res);
-        await loadState();
-      }
-    } finally {
-      setPairBusy(false);
+  useEffect(() => {
+    return window.stark.onConnectionsUpdated((next) => {
+      setState(next);
+      // Only compare fresh notifications to the displayed QR, never a cached gateway state.
+      if (thisMacModal !== "pair" || !pairSession || next.activePairingId === pairSession.id) return;
+      setPairSession(null);
+      setThisMacModal("closed");
+      if (next.activePairingId === null && next.server.running) onShowToast?.(t("设备已配对"));
+    });
+  }, [thisMacModal, pairSession, onShowToast, t]);
+
+  const requestPairing = useCallback((mode: PairingAccessMode, renewId?: string) => {
+    setPairSession(null);
+    setPairError(false);
+    setPairRequest({ mode, renewId });
+  }, []);
+
+  useEffect(() => {
+    if (thisMacModal !== "pair") {
+      setPairSession(null);
+      return;
     }
-  };
+    if (tunnelBusy || pairSession) return;
+    let cancelled = false;
+    let retryTimer: number;
+    const issue = async () => {
+      if (cancelled) return;
+      const { mode, renewId } = pairRequest;
+      if (renewId && document.hidden) {
+        document.addEventListener("visibilitychange", issue, { once: true });
+        return;
+      }
+      try {
+        const res = await window.stark.connectionsCreatePairing(mode, renewId);
+        if (cancelled) return;
+        if (!res.ok) {
+          setThisMacModal("closed");
+          return;
+        }
+        setPairError(false);
+        setPairSession(res);
+      } catch {
+        if (cancelled) return;
+        setPairError(true);
+        if (renewId) retryTimer = window.setTimeout(issue, 10_000);
+      }
+    };
+    void issue();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(retryTimer);
+      document.removeEventListener("visibilitychange", issue);
+    };
+  }, [thisMacModal, pairRequest, pairSession, tunnelBusy]);
+
+  const renewPairing = useCallback(() => {
+    if (pairSession) requestPairing(pairAccessMode, pairSession.id);
+  }, [pairAccessMode, pairSession, requestPairing]);
 
   const handleToggleTunnel = async (refreshQr = false) => {
     setTunnelBusy(true);
@@ -349,7 +407,7 @@ export const ConnectionsSettingsSection: React.FC<ConnectionsSettingsSectionProp
         onShowToast?.(t("已停止跨网络公网穿透"));
         await loadState();
         if (thisMacModal === "pair") {
-          await enterPairingStep("lan");
+          requestPairing("lan");
         }
         return;
       }
@@ -358,7 +416,7 @@ export const ConnectionsSettingsSection: React.FC<ConnectionsSettingsSectionProp
         onShowToast?.(t("已开启跨网络 HTTPS 公网直连，在家 / 5G 均可扫码控制"));
         await loadState();
         if (thisMacModal === "pair") {
-          await enterPairingStep("tunnel");
+          requestPairing("tunnel");
         }
       } else {
         onShowToast?.(res?.error || t("启动跨网络公网穿透失败"));
@@ -1058,7 +1116,10 @@ export const ConnectionsSettingsSection: React.FC<ConnectionsSettingsSectionProp
                   <button
                     type="button"
                     className="btn-primary conn-onboard-pill"
-                    onClick={() => enterPairingStep("auto")}
+                    onClick={() => {
+                      setThisMacModal("pair");
+                      requestPairing("auto");
+                    }}
                   >
                     {t("开始设置")}
                   </button>
@@ -1100,11 +1161,12 @@ export const ConnectionsSettingsSection: React.FC<ConnectionsSettingsSectionProp
                       : "lan"
                   }
                   onChange={(mode) => {
+                    if (pairBusy || tunnelBusy) return;
                     if (mode === "tunnel") {
-                      if (serverInfo?.tunnelUrl) enterPairingStep("tunnel");
+                      if (serverInfo?.tunnelUrl) requestPairing("tunnel");
                       else handleToggleTunnel(true);
                     } else {
-                      enterPairingStep("lan");
+                      requestPairing("lan");
                     }
                   }}
                   options={[
@@ -1142,7 +1204,13 @@ export const ConnectionsSettingsSection: React.FC<ConnectionsSettingsSectionProp
                 </div>
 
                 <div className="conn-qr-stage">
-                  {pairBusy || tunnelBusy || !pairSession ? (
+                  {pairError && !tunnelBusy ? (
+                    <span role="alert" style={{ fontSize: 13, color: "#6b7280" }}>
+                      {pairRequest.renewId
+                        ? t("二维码刷新失败，10 秒后自动重试")
+                        : t("二维码生成失败，请点击「刷新二维码」重试")}
+                    </span>
+                  ) : tunnelBusy || !pairSession ? (
                     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
                       <Loader2 size={24} className="spin" style={{ color: "#6b7280" }} />
                       <span style={{ fontSize: 12, color: "#6b7280" }}>
@@ -1157,12 +1225,10 @@ export const ConnectionsSettingsSection: React.FC<ConnectionsSettingsSectionProp
                   )}
                 </div>
 
-                {pairSession && (
+                {pairSession && !tunnelBusy && (
                   <div className="conn-pair-details">
                     <div className="conn-pin-box">
-                      <span className="settings-row-desc" style={{ margin: 0 }}>
-                        {t("6 位配对码（5 分钟有效）")}
-                      </span>
+                      <PairingCountdown expiresAt={pairSession.expiresAt} onExpire={renewPairing} />
                       <strong className="conn-pin-digits">{pairSession.pin}</strong>
                     </div>
 
@@ -1189,8 +1255,8 @@ export const ConnectionsSettingsSection: React.FC<ConnectionsSettingsSectionProp
                     type="button"
                     className="btn-secondary"
                     style={{ gap: 5 }}
-                    disabled={pairBusy}
-                    onClick={() => enterPairingStep(pairAccessMode)}
+                    disabled={pairBusy || tunnelBusy}
+                    onClick={() => requestPairing(pairAccessMode)}
                   >
                     <RefreshCw size={13} className={pairBusy ? "spin" : ""} />
                     <span>{t("刷新二维码")}</span>

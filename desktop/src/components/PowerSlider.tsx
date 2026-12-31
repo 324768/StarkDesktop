@@ -1,60 +1,17 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ReactDOM from "react-dom";
-import type { ModelOption, ModelReasoningOption } from "../types";
+import { Settings2 } from "lucide-react";
+import type { ModelOption } from "../types";
 import { useI18n } from "../i18n";
+import { EffortTrack } from "./effort/EffortTrack";
+import { effortAfterSwitch, effortCatalog } from "./effort/levels";
+import { levelColor, normalizeSliderSettings, type EffortLevel } from "./effort/settings";
+import { SliderDialog, SliderPreferences } from "./effort/SliderPreferences";
 
-const CARD_W = 262;
-const CARD_PAD = 13;
-const TRACK_H = 22;
-const KNOB_D = 25;
-const TRACK_INSET = TRACK_H / 2;
+const CARD_W = 292;
 const TIP_W = 300;
-const INK_SCALE = KNOB_D / 46;
 const QUOTA_HINT = "使用额度消耗更快";
-const DUST_GAP = 0.8;
-const DUST_EDGE = 0.8;
-const DUST_SHARE_TOTAL = 0.9;
-const HYST_PX = 11;
-
-const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
-const posAt = (ratio: number) =>
-  `calc(${TRACK_INSET}px + (100% - ${TRACK_H}px) * ${ratio})`;
-
-const CODEX_TIERS = [
-  { short: "轻度", full: "快速思考", desc: "提供快速且深思熟虑的回复" },
-  { short: "标准", full: "思考中", desc: "平衡思考时间与回复速度" },
-  { short: "深度", full: "进阶思考", desc: "延长思考时间以处理复杂问题" },
-  { short: "极高", full: "极高推理", desc: "适用于复杂问题的极高推理深度" },
-  { short: "深入", full: "深度思考", desc: "针对高难度问题提供更深入的分析" },
-];
-
-const CODEX_TIER_BY_ID: Record<string, number> = {
-  none: 0,
-  min: 0,
-  minimal: 0,
-  low: 1,
-  light: 1,
-  standard: 2,
-  medium: 2,
-  normal: 2,
-  high: 3,
-  extended: 3,
-  xhigh: 4,
-  "x-high": 4,
-  max: 4,
-};
-
-export function getChineseEffortLabel(effort: ModelReasoningOption | undefined, idx: number, total: number): string {
-  const id = String(effort?.value || effort?.id || "").toLowerCase();
-  if (id === "ultra") return "Ultra";
-  if (id === "max") return "Max";
-  if (effort?.label && /[\u4e00-\u9fa5]/.test(effort.label)) return effort.label;
-  let tier = CODEX_TIER_BY_ID[id];
-  if (tier === undefined) {
-    tier = clamp(total <= 1 ? 2 : Math.round((idx / Math.max(1, total - 1)) * 4), 0, 4);
-  }
-  return CODEX_TIERS[tier]?.short || effort?.label || id || "高";
-}
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 const MODEL_BLURBS: Array<[string, string]> = [
   ["grok47", "前沿旗舰推理模型，适合复杂代码架构、多步排错与深度推理"],
@@ -77,141 +34,6 @@ function modelBlurb(model: ModelOption): string {
   }
   return model.description || "通用对话与编程模型，具体能力以当前后端配置为准";
 }
-
-function makeRandom(seed: number) {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-interface DustSpec {
-  id: number;
-  kind: "far" | "mid" | "near";
-  style: React.CSSProperties;
-}
-
-function makeDust(seed: number): DustSpec[] {
-  const random = makeRandom(seed);
-  const between = (min: number, max: number) => min + random() * (max - min);
-  const shuffle = <T,>(list: T[]): T[] => {
-    for (let i = list.length - 1; i > 0; i--) {
-      const j = Math.floor(random() * (i + 1));
-      [list[i], list[j]] = [list[j], list[i]];
-    }
-    return list;
-  };
-
-  const H = TRACK_H;
-  const W = CARD_W - CARD_PAD * 2;
-  const x0 = H / 2;
-  const x1 = Math.min(W - H / 2, W - TRACK_INSET - KNOB_D / 2);
-
-  const specs = [
-    { kind: "far" as const, count: 18, jitterCount: 8, size: [0.85, 1.6], drift: [2.2, 3.2], jitter: [0.6, 1.0], period: [3.4, 6.0], jitterPeriod: [1.4, 2.4], opacity: [0.3, 0.62] },
-    { kind: "mid" as const, count: 4, jitterCount: 3, size: [1.8, 2.6], drift: [2.6, 3.6], jitter: [0.8, 1.3], period: [3.0, 5.2], jitterPeriod: [1.2, 2.0], opacity: [0.5, 0.72] },
-    { kind: "near" as const, count: 2, jitterCount: 2, size: [3.0, 3.6], drift: [3.0, 4.0], jitter: [1.2, 1.8], period: [2.6, 4.4], jitterPeriod: [1.0, 1.8], opacity: [0.28, 0.43] },
-  ];
-
-  const raw: any[] = [];
-  for (const spec of specs) {
-    const flags = shuffle(Array.from({ length: spec.count }, (_, i) => i < spec.jitterCount));
-    for (let i = 0; i < spec.count; i++) {
-      const theta = (between(-25, 25) * Math.PI) / 180;
-      raw.push({
-        kind: spec.kind,
-        size: between(spec.size[0], spec.size[1]),
-        opacity: between(spec.opacity[0], spec.opacity[1]),
-        ux: Math.cos(theta),
-        uy: Math.sin(theta),
-        vx: -Math.sin(theta),
-        vy: Math.cos(theta),
-        targetD: between(spec.drift[0], spec.drift[1]),
-        targetJ: flags[i] ? between(spec.jitter[0], spec.jitter[1]) : 0,
-        driftPeriod: between(spec.period[0], spec.period[1]),
-        jitterPeriod: between(spec.jitterPeriod[0], spec.jitterPeriod[1]),
-        tw: between(5.3, 9.1),
-      });
-    }
-  }
-  shuffle(raw);
-  const cell = (x1 - x0) / raw.length;
-  raw.forEach((p, i) => {
-    p.id = i;
-    p.x = x0 + (i + 0.5 + between(-0.15, 0.15)) * cell;
-    p.y = between(4, H - 4);
-  });
-
-  return raw.map((p, i) => {
-    const r = p.size / 2;
-    let allowed = Infinity;
-    for (let j = 0; j < raw.length; j++) {
-      if (i === j) continue;
-      const q = raw[j];
-      const rq = q.size / 2;
-      const slack = Math.hypot(p.x - q.x, p.y - q.y) - r - rq - DUST_GAP;
-      const share = DUST_SHARE_TOTAL * (r / (r + rq));
-      const budget = share * slack;
-      if (budget < allowed) allowed = budget;
-    }
-    const edgeBudget = Math.min(p.x - x0, x1 - p.x, p.y, H - p.y) - r - DUST_EDGE;
-    allowed = Math.max(0, Math.min(allowed, edgeBudget));
-    const wanted = Math.hypot(p.targetD, p.targetJ);
-    const scale = wanted > 0 ? Math.min(1, allowed / wanted) : 1;
-    const D = p.targetD * scale;
-    const J = p.targetJ * scale;
-    const dx = p.ux * D;
-    const dy = p.uy * D;
-    const jx = p.vx * J;
-    const jy = p.vy * J;
-
-    return {
-      id: p.id,
-      kind: p.kind,
-      style: {
-        left: `${p.x.toFixed(2)}px`,
-        top: `${p.y.toFixed(2)}px`,
-        "--ps-size": `${p.size.toFixed(3)}px`,
-        "--ps-o": p.opacity.toFixed(3),
-        "--ps-o-low": (p.opacity * between(0.6, 0.78)).toFixed(3),
-        "--ps-tw": `${p.tw.toFixed(3)}s`,
-        "--ps-delay-tw": `${(-random() * p.tw).toFixed(3)}s`,
-        "--dx": `${dx.toFixed(3)}px`,
-        "--dy": `${dy.toFixed(3)}px`,
-        "--ndx": `${(-dx).toFixed(3)}px`,
-        "--ndy": `${(-dy).toFixed(3)}px`,
-        "--jx": `${jx.toFixed(3)}px`,
-        "--jy": `${jy.toFixed(3)}px`,
-        "--rjx": `${(-0.22 * jx).toFixed(3)}px`,
-        "--rjy": `${(-0.22 * jy).toFixed(3)}px`,
-        "--ps-td": `${p.driftPeriod.toFixed(3)}s`,
-        "--ps-tj": `${p.jitterPeriod.toFixed(3)}s`,
-        "--ps-delay-d": `${(-random() * p.driftPeriod).toFixed(3)}s`,
-        "--ps-delay-j": `${(-random() * p.jitterPeriod).toFixed(3)}s`,
-      } as React.CSSProperties,
-    };
-  });
-}
-
-const ULTRA_DUST = makeDust(0x53a91f2d);
-
-const INK_SPECS = [
-  { angle: -95, radius: 49, size: 7.0, ink: "#20204f", delay: 0 },
-  { angle: -63, radius: 46, size: 6.8, ink: "#21214b", delay: 14 },
-  { angle: -30, radius: 52, size: 7.2, ink: "#242750", delay: 6 },
-  { angle: -2, radius: 48, size: 7.0, ink: "#252851", delay: 22 },
-  { angle: 38, radius: 51, size: 7.4, ink: "#20204f", delay: 10 },
-  { angle: 86, radius: 45, size: 6.6, ink: "#21214b", delay: 28 },
-  { angle: 163, radius: 47, size: 7.0, ink: "#242750", delay: 16 },
-  { angle: 220, radius: 50, size: 7.2, ink: "#252851", delay: 4 },
-];
-const INK_START_RADIUS = 24;
-const INK_START_DELAY = 70;
-const INK_DURATION = 400;
-const INK_TOTAL = INK_START_DELAY + INK_DURATION + 28;
 
 const LightningSvg: React.FC<{ filled?: boolean; size?: number }> = ({ filled = false, size = 15 }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -243,61 +65,12 @@ const ResetSvg: React.FC = () => (
   </svg>
 );
 
-const UltraLayer: React.FC = () => (
-  <div className="ps-ultra" aria-hidden="true">
-    <div className="ps-ultra-haze" />
-    <div className="ps-aurora">
-      <i className="a1" />
-      <i className="a2" />
-      <i className="a3" />
-      <i className="a4" />
-    </div>
-    <div className="ps-stars">
-      {ULTRA_DUST.map((p) => (
-        <span key={p.id} className="ps-particle" style={p.style}>
-          <span className="ps-drift">
-            <span className="ps-jitter">
-              <span className={`ps-star ps-star--${p.kind}`} />
-            </span>
-          </span>
-        </span>
-      ))}
-    </div>
-  </div>
-);
-
-const InkRing: React.FC<{ knobLeft: string; playKey: number }> = ({ knobLeft, playKey }) => (
-  <div key={playKey} className="ps-ink-ring is-bursting" style={{ left: knobLeft }} aria-hidden="true">
-    {INK_SPECS.map((spec, i) => {
-      const angle = (spec.angle * Math.PI) / 180;
-      const r0 = INK_START_RADIUS * INK_SCALE;
-      const r1 = spec.radius * INK_SCALE;
-      return (
-        <span
-          key={i}
-          className="ps-ink-ray"
-          style={
-            {
-              "--x0": `${(Math.cos(angle) * r0).toFixed(2)}px`,
-              "--y0": `${(Math.sin(angle) * r0).toFixed(2)}px`,
-              "--x1": `${(Math.cos(angle) * r1).toFixed(2)}px`,
-              "--y1": `${(Math.sin(angle) * r1).toFixed(2)}px`,
-              "--size": `${(spec.size * INK_SCALE).toFixed(2)}px`,
-              "--ink": spec.ink,
-              "--duration": `${INK_DURATION}ms`,
-              "--delay": `${INK_START_DELAY + spec.delay}ms`,
-            } as React.CSSProperties
-          }
-        />
-      );
-    })}
-  </div>
-);
-
 interface PowerSliderProps {
   models: ModelOption[];
   selectedModel: string;
-  onSelectModel: (modelId: string) => void;
+  onSelectModel: (modelId: string, effort: string) => void;
+  onEnableGoal?: () => void;
+  sessionKey: string;
   reasoningEffort: string;
   onSelectReasoning: (effortValue: string, label: string) => void;
   subagentBoost: boolean;
@@ -309,6 +82,8 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
   models,
   selectedModel,
   onSelectModel,
+  sessionKey,
+  onEnableGoal,
   reasoningEffort,
   onSelectReasoning,
   subagentBoost,
@@ -318,11 +93,15 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<"dial" | "models">("dial");
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const preferences = React.useContext(SliderPreferences);
+  const settings = useMemo(() => normalizeSliderSettings(preferences?.settings), [preferences?.settings]);
+  const [editing, setEditing] = useState(false);
+  const [persistent, setPersistent] = useState(false);
+  const [preview, setPreview] = useState<{ index: number; active: boolean; text: string } | null>(null);
+  const [autoPreview, setAutoPreview] = useState<number | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; placedBelow: boolean } | null>(null);
   const [showQuota, setShowQuota] = useState(false);
   const [quotaTick, setQuotaTick] = useState(0);
-  const [burstKey, setBurstKey] = useState(0);
   const [hovered, setHovered] = useState<{
     text: string;
     tipLeft?: number;
@@ -334,51 +113,66 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
   const anchorRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
   const modelsRef = useRef<HTMLDivElement>(null);
-  const trackRef = useRef<HTMLDivElement>(null);
-  const dragIndexRef = useRef<number | null>(null);
   const measuredCardHRef = useRef<number>(126);
-  const openedAtRef = useRef<number>(0);
+  const keyboardOpen = useRef(false);
 
-  const activeModel = models.find((m) => m.modelId === selectedModel) || models[0] || null;
-  // Sort efforts low -> high so rightmost is highest/Ultra (matching Codex power slider)
-  const efforts = useMemo<ModelReasoningOption[]>(() => {
-    const raw = activeModel?.reasoningEfforts || [];
-    if (raw.length === 0) {
-      return [
-        { id: "low", value: "low", label: "标准" },
-        { id: "medium", value: "medium", label: "深度" },
-        { id: "high", value: "high", label: "极高", default: true },
-        { id: "xhigh", value: "xhigh", label: "深入" },
-      ];
-    }
-    const order = (v: string) => {
-      const k = v.toLowerCase();
-      if (k === "none" || k === "min" || k === "minimal") return 0;
-      if (k === "low" || k === "light") return 1;
-      if (k === "medium" || k === "standard" || k === "normal") return 2;
-      if (k === "high") return 3;
-      if (k === "xhigh" || k === "extended") return 4;
-      if (k === "max") return 5;
-      if (k === "ultra") return 6;
-      return 3;
-    };
-    return [...raw].sort((a, b) => order(a.value || a.id) - order(b.value || b.id));
-  }, [activeModel]);
-
-  const total = efforts.length;
-  const realIndex = Math.max(
-    0,
-    efforts.findIndex((e) => e.value === reasoningEffort || e.id === reasoningEffort)
+  const activeModel = models.find((m) => m.modelId === selectedModel) || models[0];
+  const fullModelName = activeModel?.name || selectedModel || t("选择模型");
+  const compactModelName = fullModelName.split(" · ")[0].split("/").pop() || fullModelName;
+  const catalog = useMemo(
+    () => effortCatalog(activeModel, reasoningEffort, settings.showOff),
+    [activeModel, reasoningEffort, settings.showOff]
   );
-  const index = dragIndex !== null ? dragIndex : realIndex;
-  const isUltra = total >= 3 && index === total - 1;
-  const activeEffort = efforts[clamp(index, 0, Math.max(0, total - 1))];
-  const defaultEffort =
-    efforts.find((e) => e.default)?.value ||
-    activeModel?.defaultReasoningEffort ||
-    efforts[Math.min(2, total - 1)]?.value;
+  const { manual, auto, selected, defaultLevel } = catalog;
+  const isAuto = !!auto && selected === auto;
+  const levels = useMemo(() => manual.map((l) => ({ ...l, name: t(l.name) })), [manual, t]);
+  const total = levels.length;
+  const trackSettings = useMemo(
+    () => isAuto ? { ...settings, persistent: false, wheelTrack: false } : settings,
+    [settings, isAuto]
+  );
+  const active = persistent && trackSettings.persistent;
+  const index = isAuto ? Math.min(autoPreview ?? catalog.index, total - 1) : preview?.index ?? catalog.index;
+  const shownPersistent = preview?.active ?? active;
+  const currentLabel = isAuto ? "Auto" : preview?.text ?? (active ? "Persistent" : t(selected?.name || ""));
+  const tone = isAuto ? "" : shownPersistent ? settings.persistentColor : levelColor(levels, index, settings);
+  const isUltra = !isAuto && !shownPersistent && total >= 3 && index === total - 1;
 
-  const currentLabel = t(getChineseEffortLabel(activeEffort, index, total));
+  useLayoutEffect(() => {
+    setPersistent(false);
+    setPreview(null);
+    setAutoPreview(null);
+  }, [sessionKey, selectedModel, trackSettings.persistent]);
+
+  useLayoutEffect(() => {
+    if (!open || view !== "dial") setPreview(null);
+    if (disabled) setOpen(false);
+  }, [open, view, disabled]);
+
+  function selectEffort(level?: EffortLevel) {
+    setPersistent(false);
+    setPreview(null);
+    setAutoPreview(null);
+    if (level && level.id !== reasoningEffort) onSelectReasoning(level.id, level.name);
+  }
+
+  function changeTrack(nextIndex: number, nextPersistent: boolean) {
+    setPreview(null);
+    if (isAuto) {
+      setAutoPreview(nextIndex);
+    } else if (nextPersistent) {
+      // ∞ is local to this picker. Never write a synthetic effort to ACP.
+      setPersistent(true);
+      if (!active && settings.goalLink) onEnableGoal?.();
+    } else {
+      selectEffort(manual[nextIndex]);
+    }
+  }
+
+  function openSettings() {
+    setOpen(false);
+    setEditing(true);
+  }
 
   // Quota notice for 1.6s on reaching Ultra tier
   useEffect(() => {
@@ -396,17 +190,6 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
     return () => clearTimeout(t);
   }, [showQuota, quotaTick]);
 
-  // 8-dot indigo ink splash on reaching Ultra tier
-  useEffect(() => {
-    if (!open || !isUltra) {
-      setBurstKey(0);
-      return;
-    }
-    setBurstKey((n) => n + 1);
-    const t = setTimeout(() => setBurstKey(0), INK_TOTAL);
-    return () => clearTimeout(t);
-  }, [isUltra, open]);
-
   const place = useCallback(() => {
     const anchor = anchorRef.current;
     const pop = popRef.current;
@@ -416,23 +199,37 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
     const height = pop.offsetHeight || 126;
     if (view === "dial") measuredCardHRef.current = height;
     const left = clamp(rect.left + rect.width / 2 - width / 2, 8, Math.max(8, window.innerWidth - width - 8));
-    let top = rect.top - 10 - height;
-    if (top < 8) top = Math.min(window.innerHeight - height - 8, rect.bottom + 8);
-    setPos((prev) => (prev && prev.left === left && prev.top === top ? prev : { left, top }));
+    let top = rect.top - 10 - (view === "models" ? measuredCardHRef.current : height);
+    let placedBelow = false;
+    if (top < 8) {
+      top = Math.max(8, Math.min(window.innerHeight - height - 8, rect.bottom + 8));
+      placedBelow = true;
+    }
+    setPos((prev) =>
+      prev && prev.left === left && prev.top === top && prev.placedBelow === placedBelow
+        ? prev
+        : { left, top, placedBelow }
+    );
   }, [view]);
 
   useLayoutEffect(() => {
-    openedAtRef.current = performance.now();
     if (!open) {
       setPos(null);
       setHovered(null);
       return;
     }
     place();
+    if (keyboardOpen.current) {
+      const target = view === "models"
+        ? modelsRef.current?.querySelector<HTMLElement>(".ps-row")
+        : popRef.current?.querySelector<HTMLElement>('[role="slider"], input[type="range"]')
+          ?? popRef.current?.querySelector<HTMLElement>(".ps-segment");
+      target?.focus({ preventScroll: true });
+    }
     const onResize = () => place();
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, [open, place, view, total]);
+  }, [open, place, view, total, !!auto, settings.persistent]);
 
   useEffect(() => {
     if (!open) return;
@@ -445,7 +242,6 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
       ) {
         return;
       }
-      if (performance.now() - openedAtRef.current < 120) return;
       setOpen(false);
       setView("dial");
       setHovered(null);
@@ -453,7 +249,10 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (view === "models") setView("dial");
-      else setOpen(false);
+      else {
+        setOpen(false);
+        anchorRef.current?.focus({ preventScroll: true });
+      }
     };
     document.addEventListener("pointerdown", onDown, true);
     document.addEventListener("keydown", onKey, true);
@@ -462,69 +261,6 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
       document.removeEventListener("keydown", onKey, true);
     };
   }, [open, view]);
-
-  const levelPositionFromClientX = useCallback(
-    (clientX: number) => {
-      const track = trackRef.current;
-      if (!track || total <= 1) return { pos: 0, pxPerLevel: 1 };
-      const rect = track.getBoundingClientRect();
-      const usable = Math.max(1, rect.width - TRACK_INSET * 2);
-      const ratio = clamp((clientX - rect.left - TRACK_INSET) / usable, 0, 1);
-      return { pos: ratio * (total - 1), pxPerLevel: usable / (total - 1) };
-    },
-    [total]
-  );
-
-  const commitEffortIndex = useCallback(
-    (nextIdx: number) => {
-      const clamped = clamp(nextIdx, 0, Math.max(0, total - 1));
-      const target = efforts[clamped];
-      if (!target) return;
-      if (target.value !== reasoningEffort) {
-        onSelectReasoning(target.value, getChineseEffortLabel(target, clamped, total));
-      }
-    },
-    [efforts, total, reasoningEffort, onSelectReasoning]
-  );
-
-  const onTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (disabled || total <= 1) return;
-    e.preventDefault();
-    const { pos: p } = levelPositionFromClientX(e.clientX);
-    const nextIdx = Math.round(p);
-    dragIndexRef.current = nextIdx;
-    if (total >= 3 && nextIdx === total - 1 && realIndex === total - 1) {
-      setShowQuota(true);
-      setQuotaTick((n) => n + 1);
-    }
-    setDragIndex(nextIdx);
-
-    const onMove = (me: PointerEvent) => {
-      const { pos: mp, pxPerLevel } = levelPositionFromClientX(me.clientX);
-      const cur = dragIndexRef.current ?? nextIdx;
-      const hyst = HYST_PX / Math.max(1, pxPerLevel);
-      if (Math.abs(mp - cur) < 0.5 + hyst) return;
-      const snapped = clamp(Math.round(mp), 0, total - 1);
-      if (snapped === dragIndexRef.current) return;
-      dragIndexRef.current = snapped;
-      setDragIndex(snapped);
-    };
-
-    const onUp = (ue: PointerEvent) => {
-      document.removeEventListener("pointermove", onMove);
-      document.removeEventListener("pointerup", onUp);
-      const finalIdx = dragIndexRef.current ?? Math.round(levelPositionFromClientX(ue.clientX).pos);
-      dragIndexRef.current = null;
-      setDragIndex(null);
-      commitEffortIndex(finalIdx);
-    };
-
-    document.addEventListener("pointermove", onMove);
-    document.addEventListener("pointerup", onUp);
-  };
-
-  const ratio = total > 1 ? index / (total - 1) : 0;
-  const knobLeft = posAt(ratio);
 
   const computeTipPlacement = (rowRect: DOMRect) => {
     const panel = modelsRef.current;
@@ -543,26 +279,33 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
 
   return (
     <div className="ps-root">
+      {editing && preferences && (
+        <SliderDialog {...preferences} settings={settings} onClose={() => setEditing(false)} />
+      )}
       <button
         ref={anchorRef}
         type="button"
         className={`ps-chip ${open ? "is-open" : ""} ${open && view === "models" ? "is-selecting" : ""}`}
         disabled={disabled}
-        onClick={() => {
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        style={{ "--ps-tone": tone || "var(--text-muted)" } as React.CSSProperties}
+        onContextMenu={(event) => {
+          if (!disabled && preferences) {
+            event.preventDefault();
+            openSettings();
+          }
+        }}
+        onClick={(event) => {
+          keyboardOpen.current = event.detail === 0;
           setOpen((v) => !v);
           setView("dial");
         }}
-        title={`${activeModel?.name || selectedModel || t("默认")} · ${currentLabel}`}
+        title={[activeModel?.name || selectedModel || t("默认"), currentLabel].filter(Boolean).join(" · ")}
       >
         {subagentBoost && <LightningSvg filled size={13.5} />}
-        {open ? (
-          <span className="ps-chip-label">{t("选择推理强度")}</span>
-        ) : (
-          <>
-            <span className="ps-chip-label">{activeModel?.name || selectedModel || t("选择模型")}</span>
-            <span className="ps-chip-effort">{currentLabel}</span>
-          </>
-        )}
+        <span className="ps-chip-label">{fullModelName}</span>
+        {currentLabel && <span className="ps-chip-effort">{currentLabel}</span>}
       </button>
 
       {open &&
@@ -578,6 +321,7 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
               <button
                 type="button"
                 className={`ps-boost ${subagentBoost ? "is-on" : ""}`}
+                aria-pressed={subagentBoost}
                 onClick={() => onToggleSubagentBoost(!subagentBoost)}
                 title={
                   subagentBoost
@@ -593,13 +337,13 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
                 className={`ps-segment ${view === "models" ? "is-open" : ""}`}
                 onClick={() => setView((v) => (v === "models" ? "dial" : "models"))}
               >
-                <span className={`ps-title ${isUltra ? "is-ultra" : ""}`}>{currentLabel}</span>
+                <span className="ps-title" style={{ color: tone || undefined }}>{currentLabel || t("选择模型")}</span>
                 <span className="ps-subwrap" data-notice={showQuota ? "true" : "false"}>
                   <span className="ps-quota" aria-hidden="true">
                     {t(QUOTA_HINT)}
                   </span>
                   <span className="ps-sub">
-                    <span>{activeModel?.name || selectedModel || t("选择模型")}</span>
+                    <span title={fullModelName}>{compactModelName}</span>
                     <svg width="10" height="10" viewBox="0 0 16 16" fill="none">
                       <path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
@@ -610,55 +354,46 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
               <button
                 type="button"
                 className="ps-reset"
-                disabled={!defaultEffort || reasoningEffort === defaultEffort}
-                onClick={() => {
-                  if (!defaultEffort) return;
-                  const defIdx = efforts.findIndex((e) => e.value === defaultEffort);
-                  commitEffortIndex(defIdx >= 0 ? defIdx : 0);
-                }}
+                disabled={!defaultLevel || (!active && selected === defaultLevel)}
+                onClick={() => selectEffort(defaultLevel)}
                 title={t("恢复该模型的默认推理强度")}
               >
                 <ResetSvg />
               </button>
+              {preferences && (
+                <button type="button" className="ps-settings" title={t("滑条设置")} aria-label={t("滑条设置")} onClick={openSettings}>
+                  <Settings2 size={16} />
+                </button>
+              )}
             </div>
 
             {view === "dial" && (
-              <div
-                ref={trackRef}
-                className={`ps-track ${dragIndex !== null ? "is-dragging" : ""} ${total <= 1 ? "is-locked" : ""}`}
-                role="slider"
-                tabIndex={0}
-                aria-label={t("推理强度")}
-                aria-valuemin={1}
-                aria-valuemax={total}
-                aria-valuenow={index + 1}
-                aria-valuetext={currentLabel}
-                onPointerDown={onTrackPointerDown}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
-                    e.preventDefault();
-                    commitEffortIndex(index - 1);
-                  } else if (e.key === "ArrowRight" || e.key === "ArrowUp") {
-                    e.preventDefault();
-                    commitEffortIndex(index + 1);
-                  }
-                }}
-              >
-                <div className="ps-fill" style={{ width: total > 0 ? knobLeft : "0px" }}>
-                  {isUltra ? <UltraLayer /> : subagentBoost ? <div className="ps-fill-stars-soft" /> : null}
-                </div>
-                <div>
-                  {efforts.map((item, i) => (
-                    <span
-                      key={item.value}
-                      className={`ps-dot ${i <= index ? "is-passed" : ""}`}
-                      style={{ left: posAt(total > 1 ? i / (total - 1) : 0) }}
-                    />
-                  ))}
-                </div>
-                {burstKey > 0 && <InkRing knobLeft={knobLeft} playKey={burstKey} />}
-                {total > 0 && <div className="ps-knob" style={{ left: knobLeft }} />}
-              </div>
+              <>
+                {auto && total > 0 && (
+                  <button
+                    type="button"
+                    className="ps-auto"
+                    aria-pressed={isAuto}
+                    onClick={() => selectEffort(isAuto ? manual[index] : auto)}
+                  >
+                    {t(isAuto ? "切换到手动档位" : "使用自动档位")}
+                  </button>
+                )}
+                {total > 0 ? (
+                  <EffortTrack
+                    key={JSON.stringify([sessionKey, selectedModel, isAuto, levels.map((l) => l.id)])}
+                    levels={levels}
+                    index={isAuto ? index : catalog.index}
+                    persistent={active}
+                    settings={trackSettings}
+                    onPreview={(i, on, text, dragging) => setPreview(dragging ? { index: i, active: on, text } : null)}
+                    onChange={changeTrack}
+                    onSettings={preferences ? openSettings : undefined}
+                  />
+                ) : !isAuto && (
+                  <div className="ps-unavailable">{t("当前模型不支持调节推理强度")}</div>
+                )}
+              </>
             )}
           </div>,
           document.body
@@ -671,13 +406,18 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
             ref={modelsRef}
             className="ps-models"
             role="dialog"
-            aria-label="选择模型"
+            aria-label={t("选择模型")}
             style={
               pos
-                ? {
-                    left: `${pos.left}px`,
-                    bottom: `${window.innerHeight - (pos.top + measuredCardHRef.current)}px`,
-                  }
+                ? pos.placedBelow
+                  ? {
+                      left: `${pos.left}px`,
+                      top: `${pos.top}px`,
+                    }
+                  : {
+                      left: `${pos.left}px`,
+                      bottom: `${window.innerHeight - (pos.top + measuredCardHRef.current)}px`,
+                    }
                 : { left: "-9999px", top: "0px" }
             }
           >
@@ -700,11 +440,15 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
                       type="button"
                       className="ps-row"
                       onClick={() => {
-                        onSelectModel(m.modelId);
+                        if (!selected) {
+                          const next = effortAfterSwitch(catalog, m, settings.carryEffort, settings.showOff);
+                          onSelectModel(m.modelId, next);
+                        }
                         setView("dial");
                         setHovered(null);
                       }}
                       onMouseEnter={(e) => {
+                        if (window.matchMedia?.("(hover: none)")?.matches) return;
                         const blurb = t(modelBlurb(m));
                         const rect = e.currentTarget.getBoundingClientRect();
                         setHovered({ text: blurb, ...computeTipPlacement(rect) });

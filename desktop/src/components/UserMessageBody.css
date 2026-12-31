@@ -1,0 +1,172 @@
+.user-msg-stack:has(.user-revision) {
+  width: 100%;
+  min-width: 0;
+  max-width: 100% !important; /* Also override the narrower side-chat bubble. */
+}
+
+.user-revision {
+  width: 100%;
+  padding: 12px;
+  border-radius: 20px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  container-type: inline-size;
+}
+
+.user-revision textarea {
+  background: transparent;
+  color: inherit;
+  border: 0;
+  outline: none;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 21px;
+  padding: 0;
+  min-height: 42px;
+  max-height: min(35vh, 320px);
+  resize: none;
+}
+
+.user-revision-footer,
+.user-revision-buttons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.user-revision-footer { min-height: 48px; }
+
+.user-revision-notice {
+  flex: 1;
+  color: var(--text-secondary);
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.user-revision-buttons :is(.btn-primary, .btn-secondary) {
+  min-height: 28px;
+  padding: 4px 9px;
+  font-size: 13px;
+  border-radius: 10px;
+}
+
+.user-revision-buttons .btn-secondary {
+  background: var(--bg-elevated);
+  border-color: var(--border-subtle);
+}
+
+.user-revision-buttons .btn-primary:disabled {
+  opacity: .35;
+  cursor: default;
+}
+
+@container (max-width: 480px) {
+  .user-revision-footer {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .user-revision-notice { font-size: 14px; line-height: 21px; }
+  .user-revision-buttons { justify-content: flex-end; }
+}
+
+.user-undo-dialog {
+  --undo-blue: #2e75c8;
+  width: min(512px, calc(100% - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  margin: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 24px;
+  background: var(--bg-elevated);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 10%), 0 2px 6px rgb(0 0 0 / 6%);
+  color: var(--text-primary);
+  overscroll-behavior: contain;
+}
+
+.user-undo-dialog::backdrop { background: rgb(0 0 0 / 22%); }
+
+.user-undo-panel {
+  display: grid;
+  gap: 18px;
+  padding: 14px 16px 16px;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.user-undo-panel header,
+.user-undo-panel footer,
+.user-undo-files {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.user-undo-panel header { justify-content: space-between; }
+.user-undo-panel h2 { font-size: 16px; font-weight: 600; margin: 0; }
+.user-undo-notice { color: var(--text-secondary); }
+
+.user-undo-files svg {
+  padding: 2px;
+  border-radius: 4px;
+  background: var(--undo-blue);
+  color: #fff;
+}
+
+.user-undo-close {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  color: var(--text-secondary);
+  background: transparent;
+  cursor: pointer;
+}
+
+.user-undo-panel footer { justify-content: flex-end; gap: 16px; }
+
+.user-undo-panel footer button {
+  font-size: 14px;
+  font-weight: 600;
+  padding: 5px 10px;
+}
+
+.user-undo-panel .btn-secondary {
+  color: var(--text-secondary);
+  background: transparent;
+  border: 0;
+}
+
+.user-undo-close:enabled:hover,
+.user-undo-panel .btn-secondary:enabled:hover { background: var(--bg-hover); }
+
+.user-undo-panel .btn-primary {
+  gap: 6px;
+  background: var(--undo-blue);
+  color: #fff;
+}
+
+.user-undo-panel .btn-primary svg { opacity: .8; }
+
+.user-revision [role="alert"],
+.user-undo-panel [role="alert"] {
+  overflow-wrap: anywhere;
+  color: var(--danger-fg);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+@media (pointer: coarse) {
+  .user-revision textarea { font-size: 16px; }
+  .user-revision-buttons :is(.btn-primary, .btn-secondary),
+  .user-undo-panel footer button { min-height: 38px; padding-inline: 14px; }
+  .user-undo-close { width: 34px; height: 34px; }
+}

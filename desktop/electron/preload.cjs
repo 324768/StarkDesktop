@@ -126,6 +126,7 @@ contextBridge.exposeInMainWorld("stark", {
   loadSession: (opts) => ipcRenderer.invoke("acp:load-session", opts),
   readSessionHistory: (sessionId, cwd) => ipcRenderer.invoke("acp:read-session-history", sessionId, cwd),
   sendPrompt: (opts) => ipcRenderer.invoke("acp:send-prompt", opts),
+  rewindSession: (opts) => ipcRenderer.invoke("acp:rewind-session", opts),
   cancelSession: (sessionId) => ipcRenderer.invoke("acp:cancel-session", sessionId),
   setConfigOption: (opts) => ipcRenderer.invoke("acp:set-config-option", opts),
   respondPermission: (opts) => ipcRenderer.invoke("acp:respond-permission", opts),
@@ -231,8 +232,8 @@ contextBridge.exposeInMainWorld("stark", {
   connectionsGetState: () => ipcRenderer.invoke("connections:get-state"),
   connectionsStartServer: (port) => ipcRenderer.invoke("connections:start-server", port),
   connectionsStopServer: () => ipcRenderer.invoke("connections:stop-server"),
-  connectionsCreatePairing: (accessMode) =>
-    ipcRenderer.invoke("connections:create-pairing", accessMode),
+  connectionsCreatePairing: (accessMode, renewId) =>
+    ipcRenderer.invoke("connections:create-pairing", accessMode, renewId),
   connectionsUpdateServerConfig: (patch) =>
     ipcRenderer.invoke("connections:update-server-config", patch),
   connectionsStartTunnel: () => ipcRenderer.invoke("connections:start-tunnel"),
