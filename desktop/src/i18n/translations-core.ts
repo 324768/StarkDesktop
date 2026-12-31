@@ -131,6 +131,12 @@ export const EN_DICT: TranslationDict = {
   // Power Slider
   "选择推理强度": "Select reasoning effort",
   "选择模型": "Select model",
+  "搜索模型或提供商": "Search models or providers",
+  "未找到匹配的模型": "No matching models",
+  "切换模型失败，请重试。": "Could not switch models. Try again.",
+  "切换并新建对话": "Switch and start a new chat",
+  "有任务正在运行，请等完成后再切换服务商。": "Wait for running tasks to finish before switching providers.",
+  "请切回这段对话的原服务商，或新建对话。": "Switch back to this chat’s provider or start a new chat.",
   "默认": "Default",
   "后端实时可用模型": "Live available models",
   "暂无可用模型（请先登录）": "No models available (please sign in)",

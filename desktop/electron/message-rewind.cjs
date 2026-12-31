@@ -132,7 +132,7 @@ function createSessionActions({ ensureLoaded, request, readHistory, publish }) {
     }
   }
 
-  return { trackPrompt, rewindSession };
+  return { trackPrompt, rewindSession, busy: () => sending.size > 0 || rewinding.size > 0 };
 }
 
 module.exports = { liveSessionUpdates, createSessionActions };

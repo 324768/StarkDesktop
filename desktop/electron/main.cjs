@@ -59,6 +59,7 @@ const gitService = require("./git-service.cjs");
 const { listWorkspaceFiles, readDirEntries, readTextFileSafe } = require("./file-service.cjs");
 const { TerminalService } = require("./terminal-service.cjs");
 const providerService = require("./provider-service.cjs");
+const workspaceModels = require("./workspace-models.cjs");
 const quick = require("./quick-providers.cjs");
 const { ProviderHeaderProxy } = require("./provider-header-proxy.cjs");
 const usageQuotaService = require("./usage-quota-service.cjs");
@@ -577,11 +578,19 @@ async function alignSessionModel(sessionId, current, desired, cwd, rules, approv
   }
 }
 
+function inactiveConversation(modelId) {
+  if (!modelId) return false;
+  const store = providerService.readProvidersStore();
+  const owner = workspaceModels.ownerOf(store, modelId);
+  return Boolean(owner && owner !== store.activeProviderId);
+}
+
 async function ensureAcpSessionLoaded(sessionId) {
   if (!sessionId || loadedAcpSessions.has(sessionId)) return;
   const st = readDesktopState();
   const cwd = await resolveSessionCwd(sessionId);
   const cached = sessionContextCache.get(sessionId) || {};
+  if (inactiveConversation(cached.modelId)) throw Error("请切回这段对话的原服务商，或新建对话。");
 
   // Suppress historical replay chunks so silent recovery after backend restart
   // does not duplicate existing messages in an already-open conversation.
@@ -599,6 +608,9 @@ async function ensureAcpSessionLoaded(sessionId) {
   }
 
   const scoped = scopeSessionResponseToActiveProvider(loadedRes);
+  if (inactiveConversation(loadedRes?.models?.currentModelId)) {
+    throw Error("请切回这段对话的原服务商，或新建对话。");
+  }
   const allowedIds = new Set(
     (scoped?.models?.availableModels || []).map((m) => m?.modelId).filter(Boolean)
   );
@@ -1975,6 +1987,16 @@ function runOsascript(script) {
   });
 }
 
+function windowsCaption(theme) {
+  return { height: 44, color: "#00000000", symbolColor: theme === "dark" ? "#ececef" : "#202124" };
+}
+
+function popupApplicationMenu(win) {
+  if (!windows.has(win) || win.isDestroyed()) return;
+  const scale = win.webContents.getZoomFactor();
+  Menu.getApplicationMenu()?.popup({ window: win, x: Math.round(8 * scale), y: Math.round(42 * scale) });
+}
+
 function createWindow(queryParams = {}) {
   const state = readDesktopState();
   const effTheme = resolveEffectiveTheme(state.theme);
@@ -1997,7 +2019,8 @@ function createWindow(queryParams = {}) {
     title: "S.T.A.R.K.",
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     backgroundColor: effTheme === "dark" ? "#141416" : "#ffffff",
-    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
+    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : process.platform === "win32" ? "hidden" : "default",
+    titleBarOverlay: process.platform === "win32" ? windowsCaption(effTheme) : undefined,
     trafficLightPosition: process.platform === "darwin" ? { x: 16, y: 12 } : undefined,
     vibrancy:
       process.platform === "darwin" && state.appearance?.translucentSidebar !== false
@@ -2014,6 +2037,17 @@ function createWindow(queryParams = {}) {
   });
 
   windows.add(win);
+  if (process.platform === "win32") {
+    // Keep application-menu accelerators without reserving a second menu row.
+    win.setMenuBarVisibility(false);
+    win.webContents.on("before-input-event", (event, key) => {
+      if (key.type === "keyDown" && key.key === "F10" && !key.shift && !key.control &&
+          !key.alt && !key.meta && !key.isAutoRepeat && !key.isComposing) {
+        event.preventDefault();
+        popupApplicationMenu(win);
+      }
+    });
+  }
 
   const search = new URLSearchParams(queryParams).toString();
   if (process.env.ELECTRON_DEV === "1") {
@@ -2037,6 +2071,9 @@ function createWindow(queryParams = {}) {
 }
 
 function registerIpc() {
+  if (process.platform === "win32") {
+    ipcMain.handle("window:application-menu", event => popupApplicationMenu(BrowserWindow.fromWebContents(event.sender)));
+  }
   ipcMain.handle("app:info", () => ({
     productName: "S.T.A.R.K.",
     version: "2.0.0",
@@ -2113,7 +2150,9 @@ function registerIpc() {
     const eff = resolveEffectiveTheme(theme);
     const bg = eff === "dark" ? "#141416" : "#ffffff";
     for (const w of windows) {
-      if (!w.isDestroyed()) w.setBackgroundColor(bg);
+      if (w.isDestroyed()) continue;
+      w.setBackgroundColor(bg);
+      if (process.platform === "win32") w.setTitleBarOverlay(windowsCaption(eff));
     }
     return { ok: true, effective: eff };
   });
@@ -3011,8 +3050,31 @@ function registerIpc() {
   );
 
   let configuring = false;
+  const selectWorkspaceModel = workspaceModels.switcher({
+    read: () => providerService.readProvidersStore(true),
+    busy: () => configuring || workspaceBusy() || pendingSessionConfig.size > 0 ||
+      chiefService.snapshot().length > 0 || freefallService.getStatus().runningTask ||
+      [bridge, deepSeekBot.acp].some(b => [...b.pending.values()].some(r =>
+        r.method === "authenticate" || /^session\/(new|load|prompt|set_config_option)$/.test(r.method))),
+    apply(store) {
+      syncProviderHeaderProxyRoutes(store);
+      providerService.writeProvidersStore(store);
+    },
+    restart: () => bridge.restart(),
+  });
+  ipcMain.handle("providers:other-models", () => workspaceModels.otherModels(providerService.readProvidersStore()));
+  ipcMain.handle("providers:switch-model", async (_event, input) => {
+    try {
+      await selectWorkspaceModel(input);
+      const models = readCachedModels();
+      broadcast("providers:catalog-changed", models);
+      return { ok: true, models };
+    } catch (err) {
+      return { ok: false, busy: err?.message === "WORKSPACE_BUSY" };
+    }
+  });
   ipcMain.handle("providers:quick-context", (_, input) => {
-    if (configuring) throw new Error("正在验证密钥，请稍候。");
+    if (configuring || selectWorkspaceModel.pending()) throw new Error("正在验证密钥，请稍候。");
     const previous = providerService.readProvidersStore(true);
     const next = providerService.withQuickContextWindow(previous, input);
     // Leave in-flight prompts and the active proxy alone. The next launch
@@ -3027,7 +3089,7 @@ function registerIpc() {
     return quick.publicStore(next);
   });
   ipcMain.handle("providers:quick-configure", async (_, input) => {
-    if (configuring) throw new Error("正在验证密钥，请稍候。");
+    if (configuring || selectWorkspaceModel.pending()) throw new Error("正在验证密钥，请稍候。");
     if (!providerHeaderProxy.port) throw new Error("本地模型代理未启动，请重启应用。");
     configuring = true;
     try {
@@ -3058,6 +3120,7 @@ function registerIpc() {
   });
 
   ipcMain.handle("providers:save", async (_, input) => {
+    if (selectWorkspaceModel.pending()) throw Error("请稍后再试。");
     const { store, provider } = providerService.saveProvider(input || {});
     syncProviderHeaderProxyRoutes(store);
     try {
@@ -3069,6 +3132,7 @@ function registerIpc() {
   });
 
   ipcMain.handle("providers:delete", async (_, id) => {
+    if (selectWorkspaceModel.pending()) throw Error("请稍后再试。");
     const store = providerService.deleteProvider(id);
     syncProviderHeaderProxyRoutes(store);
     try {
@@ -3080,6 +3144,7 @@ function registerIpc() {
   });
 
   ipcMain.handle("providers:set-active", async (_, id) => {
+    if (selectWorkspaceModel.pending()) throw Error("请稍后再试。");
     const store = providerService.setActiveProvider(id);
     syncProviderHeaderProxyRoutes(store);
     try {
@@ -3294,6 +3359,7 @@ function registerIpc() {
   });
 
   ipcMain.handle("acp:new-session", async (_, opts = {}) => {
+    if (selectWorkspaceModel.pending()) throw Error("正在切换模型，请稍后再试。");
     if (opts.botSession || opts.deepSeekBot) return botRuntime.start(opts);
     const st = readDesktopState();
     const meta = buildAcpSessionMeta(st, {
@@ -3345,9 +3411,16 @@ function registerIpc() {
     });
     const scoped = scopeSessionResponseToActiveProvider(res);
     if (opts.sessionId) {
-      await alignSessionModel(opts.sessionId, res?.models?.currentModelId,
-        scoped?.models?.currentModelId, sessionCwd, cached.rules);
-      loadedAcpSessions.add(opts.sessionId);
+      // Loading history must not migrate a conversation to a new provider.
+      const original = cached.modelId || res?.models?.currentModelId;
+      if (inactiveConversation(original)) {
+        scoped.models.currentModelId = original;
+        loadedAcpSessions.delete(opts.sessionId);
+      } else {
+        await alignSessionModel(opts.sessionId, res?.models?.currentModelId,
+          scoped?.models?.currentModelId, sessionCwd, cached.rules);
+        loadedAcpSessions.add(opts.sessionId);
+      }
       const prev = sessionContextCache.get(opts.sessionId) || {};
       sessionContextCache.set(opts.sessionId, {
         ...prev,
@@ -3364,7 +3437,7 @@ function registerIpc() {
     return scoped;
   });
 
-  const { trackPrompt, rewindSession } = createSessionActions({
+  const { trackPrompt, rewindSession, busy: workspaceBusy } = createSessionActions({
     ensureLoaded: async (sid) => {
       if (isTeamSession(sid)) throw new Error("团队会话不支持撤回消息。");
       await pendingSessionConfig.get(sid);
@@ -3417,6 +3490,7 @@ function registerIpc() {
   });
 
   ipcMain.handle("acp:send-prompt", (_, opts = {}) => {
+    if (selectWorkspaceModel.pending()) throw Error("正在切换模型，请稍后再试。");
     if (opts.botSession || opts.deepSeekBot || isBotSession(opts.sessionId)) return botRuntime.send(opts);
     return sendDesktopPrompt(opts);
   });
@@ -4322,6 +4396,7 @@ function registerIpc() {
     },
     rewindSession,
     sendPrompt: trackPrompt(async (opts) => {
+      if (selectWorkspaceModel.pending()) throw Error("正在切换模型，请稍后再试。");
       const sid = opts.sessionId;
       checkRemoteSession(sid);
       await pendingSessionConfig.get(sid);

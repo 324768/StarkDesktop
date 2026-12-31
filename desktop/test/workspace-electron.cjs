@@ -5,6 +5,7 @@ const fs = require("node:fs");
 
 module.exports = async function checkWorkspace({ app, page, fixture, cwd, home }) {
   assert.equal(path.dirname(cwd), home);
+  await require("./windows-titlebar.cjs")({ app, page });
   const name = "预览 样例.txt";
   const subdir = path.join(cwd, "中文目录");
   fs.mkdirSync(subdir);

@@ -20,7 +20,7 @@
   --ps-tip-bg: #f6f6f6;
   --ps-tip-text: #161616;
   --ps-shadow: 0 18px 48px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.08);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  font-family: inherit;
 }
 
 [data-theme="dark"] .ps-root,
@@ -392,9 +392,9 @@
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  width: min(292px, calc(100vw - 16px));
-  max-height: min(360px, calc(100vh - 96px));
-  padding: 6px 6px 8px;
+  width: min(344px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  padding: 10px 8px 8px;
   border-radius: 16px;
   border: 1px solid var(--ps-line);
   background: var(--ps-card);
@@ -404,30 +404,122 @@
   animation: ps-pop-in 0.14s cubic-bezier(0.2, 0, 0, 1);
 }
 
-.ps-models-head {
-  padding: 4px 10px 4px;
-  font-size: 12px;
-  color: var(--ps-dim);
+.ps-model-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 2px 6px;
+  padding: 0 8px 0 11px;
+  min-height: 36px;
+  background: var(--ps-row-hover);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--ps-sub);
+}
+
+.ps-model-search-bar:focus-within {
+  border-color: color-mix(in srgb, var(--ps-accent) 50%, transparent);
+}
+
+.ps-model-search-bar .ps-model-search {
+  min-width: 0;
+  flex: 1;
+  background: transparent;
+  border: 0;
+  outline: none;
+  padding: 0;
+  font: inherit;
+  font-size: 14px;
+  color: var(--ps-row);
+}
+
+.ps-model-search-bar button {
+  display: grid;
+  place-items: center;
+  padding: 3px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.ps-provider-filters {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  margin: 0 2px 3px;
+  padding-block: 2px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.ps-provider-filter {
+  font: inherit;
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding: 5px 10px;
+  font-size: 13px;
+  font-weight: 500;
+  border: 0;
+  border-radius: 8px;
+  color: var(--ps-sub);
+  background: transparent;
+  cursor: pointer;
+}
+
+.ps-provider-filter:hover, .ps-model-search-bar button:hover {
+  color: var(--ps-row);
+  background: var(--ps-line);
+}
+
+.ps-provider-filter[aria-pressed="true"] {
+  color: var(--ps-row);
+  background: var(--ps-row-hover);
+  font-weight: 600;
 }
 
 .ps-models-body {
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 
 .ps-group-head {
-  padding: 6px 10px 4px;
+  display: flex;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding-inline: 10px;
+  color: var(--ps-sub);
+  font-size: 12.5px;
+  background: var(--ps-card);
 }
 
-.ps-group-name {
+.ps-group-head span:first-child, .ps-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ps-group-head span + span, .ps-row svg {
+  flex-shrink: 0;
+}
+
+.ps-no-results {
+  padding: 14px 8px;
+  text-align: center;
+  color: var(--ps-sub);
   font-size: 13px;
-  font-weight: 600;
-  color: var(--ps-row);
-}
-
-.ps-group-sub {
-  font-size: 11.5px;
-  color: var(--ps-dim);
 }
 
 .ps-row {
@@ -436,21 +528,34 @@
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  height: 34px;
+  height: 36px;
+  scroll-margin-top: 30px;
   padding: 0 10px;
   border: 0;
   border-radius: 10px;
   background: transparent;
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--ps-row);
   text-align: left;
   cursor: pointer;
   transition: background 100ms ease;
 }
 
-.ps-row:hover {
+.ps-row.is-highlighted {
   background: var(--ps-row-hover);
+}
+
+.ps-row[aria-selected="true"] {
+  font-weight: 600;
+}
+
+.ps-row[aria-selected="true"] svg {
+  color: var(--ps-accent);
+}
+
+.ps-models-body[aria-busy="true"] button {
+  cursor: progress;
 }
 
 .ps-tip {

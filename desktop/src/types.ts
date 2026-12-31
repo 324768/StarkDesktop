@@ -1558,6 +1558,7 @@ declare global {
   interface Window {
     stark: {
       getAppInfo: () => Promise<AppInfo>;
+      openApplicationMenu?: () => Promise<void>;
       runDoctor: () => Promise<any>;
       getState: () => Promise<DesktopState>;
       saveState: (patch: Partial<DesktopState>) => Promise<DesktopState>;
@@ -1756,6 +1757,10 @@ declare global {
       backendStatus: () => Promise<BackendStatus>;
       backendRestart: () => Promise<BackendStatus>;
       getCachedModels: () => Promise<ModelOption[]>;
+      otherProviderModels: () => Promise<ModelOption[]>;
+      switchWorkspaceModel: (input: { providerId: string; modelId: string }) =>
+        Promise<{ ok: true; models: ModelOption[] } | { ok: false; busy: boolean }>;
+      onModelCatalogChanged: (cb: (models: ModelOption[]) => void) => () => void;
       authInfo: () => Promise<AuthInfo>;
       authSetApiKey: (key: string) => Promise<any>;
       authLogout: () => Promise<AuthInfo>;

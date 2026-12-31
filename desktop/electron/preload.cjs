@@ -2,6 +2,9 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("stark", {
   // App & State
+  ...(process.platform === "win32" && {
+    openApplicationMenu: () => ipcRenderer.invoke("window:application-menu"),
+  }),
   getAppInfo: () => ipcRenderer.invoke("app:info"),
   runDoctor: () => ipcRenderer.invoke("app:doctor"),
   getState: () => ipcRenderer.invoke("state:get"),
@@ -115,6 +118,13 @@ contextBridge.exposeInMainWorld("stark", {
   backendStatus: () => ipcRenderer.invoke("acp:status"),
   backendRestart: () => ipcRenderer.invoke("acp:restart"),
   getCachedModels: () => ipcRenderer.invoke("acp:cached-models"),
+  otherProviderModels: () => ipcRenderer.invoke("providers:other-models"),
+  switchWorkspaceModel: (opts) => ipcRenderer.invoke("providers:switch-model", opts),
+  onModelCatalogChanged: (cb) => {
+    const handler = (_, models) => cb(models);
+    ipcRenderer.on("providers:catalog-changed", handler);
+    return () => ipcRenderer.removeListener("providers:catalog-changed", handler);
+  },
   authInfo: () => ipcRenderer.invoke("acp:auth-info"),
   authSetApiKey: (key) => ipcRenderer.invoke("acp:auth-set-api-key", key),
   authLogout: () => ipcRenderer.invoke("acp:auth-logout"),

@@ -314,6 +314,7 @@ class AcpBridge extends EventEmitter {
         }, timeoutMs);
       }
       this.pending.set(id, {
+        method,
         resolve: (val) => {
           if (timer) clearTimeout(timer);
           resolve(val);

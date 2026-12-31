@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ReactDOM from "react-dom";
-import { Settings2 } from "lucide-react";
+import { Check, Loader2, Search, Settings2, X } from "lucide-react";
 import type { ModelOption } from "../types";
 import { useI18n } from "../i18n";
 import { EffortTrack } from "./effort/EffortTrack";
@@ -9,6 +9,7 @@ import { levelColor, normalizeSliderSettings, type EffortLevel } from "./effort/
 import { SliderDialog, SliderPreferences } from "./effort/SliderPreferences";
 
 const CARD_W = 292;
+const LIST_H = 416;
 const TIP_W = 300;
 const QUOTA_HINT = "使用额度消耗更快";
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -33,6 +34,19 @@ function modelBlurb(model: ModelOption): string {
     return model.description;
   }
   return model.description || "通用对话与编程模型，具体能力以当前后端配置为准";
+}
+
+const searchKey = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[\s._/-]+/g, "");
+
+function modelEntry(model: ModelOption, external: boolean) {
+  const provider = model.providerId || "";
+  const label = model.providerName || provider;
+  const name = model.name || model.modelId;
+  const suffix = " · " + label;
+  const title = label && name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
+  let key = [name, model.modelId, label, provider].map(searchKey).join(" ");
+  if (key.includes("deepseek")) key += " 深度求索 " + key.replaceAll("deepseek", "ds");
+  return { model, external, provider, label, title, key };
 }
 
 const LightningSvg: React.FC<{ filled?: boolean; size?: number }> = ({ filled = false, size = 15 }) => (
@@ -67,6 +81,8 @@ const ResetSvg: React.FC = () => (
 
 interface PowerSliderProps {
   models: ModelOption[];
+  providerModels?: ModelOption[];
+  onSwitchProvider?: (model: ModelOption) => Promise<boolean>;
   selectedModel: string;
   onSelectModel: (modelId: string, effort: string) => void;
   onEnableGoal?: () => void;
@@ -80,6 +96,8 @@ interface PowerSliderProps {
 
 export const PowerSlider: React.FC<PowerSliderProps> = ({
   models,
+  providerModels,
+  onSwitchProvider,
   selectedModel,
   onSelectModel,
   sessionKey,
@@ -99,7 +117,13 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
   const [persistent, setPersistent] = useState(false);
   const [preview, setPreview] = useState<{ index: number; active: boolean; text: string } | null>(null);
   const [autoPreview, setAutoPreview] = useState<number | null>(null);
-  const [pos, setPos] = useState<{ left: number; top: number; placedBelow: boolean } | null>(null);
+  const [pos, setPos] = useState<React.CSSProperties>({ left: -9999, top: 0 });
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<string | null>(null);
+  const [cursor, setCursor] = useState(0);
+  const [switching, setSwitching] = useState<ModelOption | null>(null);
+  const [switchError, setSwitchError] = useState(false);
+  const listId = React.useId();
   const [showQuota, setShowQuota] = useState(false);
   const [quotaTick, setQuotaTick] = useState(0);
   const [hovered, setHovered] = useState<{
@@ -113,7 +137,7 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
   const anchorRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
   const modelsRef = useRef<HTMLDivElement>(null);
-  const measuredCardHRef = useRef<number>(126);
+  const searchRef = useRef<HTMLInputElement>(null);
   const keyboardOpen = useRef(false);
 
   const activeModel = models.find((m) => m.modelId === selectedModel) || models[0];
@@ -137,6 +161,69 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
   const currentLabel = isAuto ? "Auto" : preview?.text ?? (active ? "Persistent" : t(selected?.name || ""));
   const tone = isAuto ? "" : shownPersistent ? settings.persistentColor : levelColor(levels, index, settings);
   const isUltra = !isAuto && !shownPersistent && total >= 3 && index === total - 1;
+
+  // Keep alternatives out of the active ACP catalog until the user switches.
+  const hasSwitch = !!onSwitchProvider;
+  const entries = useMemo(() => {
+    if (!open || view !== "models") return [];
+    const items = models.map(model => modelEntry(model, false));
+    if (hasSwitch && providerModels) {
+      for (const model of providerModels) items.push(modelEntry(model, true));
+    }
+    return items;
+  }, [open, view, models, providerModels, hasSwitch]);
+  const providers = useMemo(() => new Map(entries.map(row => [row.provider, row.label || t("默认")])), [entries, t]);
+  const matches = useMemo(() => {
+    const terms = query.trim().split(/\s+/).map(searchKey).filter(Boolean);
+    return entries.filter(row => (filter === null || row.provider === filter) && terms.every(term => row.key.includes(term)));
+  }, [entries, filter, query]);
+  const current = Math.min(cursor, matches.length - 1);
+
+  useLayoutEffect(() => {
+    if (open && view === "models") {
+      setQuery("");
+      setFilter(null);
+      setSwitchError(false);
+      setCursor(Math.max(0, models.findIndex(m => m.modelId === selectedModel)));
+    }
+    setHovered(null);
+  }, [open, view]);
+
+  useLayoutEffect(() => {
+    if (current >= 0) document.getElementById(listId + "-" + current)?.scrollIntoView({ block: "nearest" });
+  }, [current, matches, listId]);
+
+  function updateSearch(value: string, provider = filter) {
+    setQuery(value);
+    setFilter(provider);
+    setCursor(0);
+    setHovered(null);
+    setSwitchError(false);
+  }
+
+  async function pick(row: ReturnType<typeof modelEntry>) {
+    if (disabled || switching) return;
+    setHovered(null);
+    const { model } = row;
+    if (row.external) {
+      if (!onSwitchProvider) return;
+      setSwitching(model);
+      setSwitchError(false);
+      try {
+        if (!await onSwitchProvider(model)) return;
+        setOpen(false);
+      } catch {
+        setSwitchError(true);
+        return;
+      } finally {
+        setSwitching(null);
+      }
+    } else if (model.modelId !== selectedModel) {
+      const next = effortAfterSwitch(catalog, model, settings.carryEffort, settings.showOff);
+      onSelectModel(model.modelId, next);
+    }
+    setView("dial");
+  }
 
   useLayoutEffect(() => {
     setPersistent(false);
@@ -192,43 +279,43 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
 
   const place = useCallback(() => {
     const anchor = anchorRef.current;
-    const pop = popRef.current;
+    const pop = view === "models" ? modelsRef.current : popRef.current;
     if (!anchor || !pop) return;
     const rect = anchor.getBoundingClientRect();
     const width = pop.offsetWidth || CARD_W;
-    const height = pop.offsetHeight || 126;
-    if (view === "dial") measuredCardHRef.current = height;
+    const height = view === "models" ? LIST_H : pop.scrollHeight + 2;
     const left = clamp(rect.left + rect.width / 2 - width / 2, 8, Math.max(8, window.innerWidth - width - 8));
-    let top = rect.top - 10 - (view === "models" ? measuredCardHRef.current : height);
-    let placedBelow = false;
-    if (top < 8) {
-      top = Math.max(8, Math.min(window.innerHeight - height - 8, rect.bottom + 8));
-      placedBelow = true;
-    }
-    setPos((prev) =>
-      prev && prev.left === left && prev.top === top && prev.placedBelow === placedBelow
-        ? prev
-        : { left, top, placedBelow }
-    );
+    const above = rect.top - 18;
+    const below = window.innerHeight - rect.bottom - 18;
+    const down = above < height && below > above;
+    const maxHeight = Math.min(view === "models" ? LIST_H : Infinity, window.innerHeight - 16,
+      Math.max(172, down ? below : above));
+    setPos(down
+      ? { left, top: Math.min(rect.bottom + 10, window.innerHeight - maxHeight - 8), maxHeight }
+      : { left, bottom: Math.min(window.innerHeight - rect.top + 10, window.innerHeight - maxHeight - 8), maxHeight });
   }, [view]);
 
   useLayoutEffect(() => {
     if (!open) {
-      setPos(null);
+      setPos({ left: -9999, top: 0 });
       setHovered(null);
       return;
     }
     place();
-    if (keyboardOpen.current) {
+    if (keyboardOpen.current || (view === "models" && !window.matchMedia("(pointer: coarse)").matches)) {
       const target = view === "models"
-        ? modelsRef.current?.querySelector<HTMLElement>(".ps-row")
+        ? searchRef.current
         : popRef.current?.querySelector<HTMLElement>('[role="slider"], input[type="range"]')
           ?? popRef.current?.querySelector<HTMLElement>(".ps-segment");
       target?.focus({ preventScroll: true });
     }
-    const onResize = () => place();
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    const observer = new ResizeObserver(place);
+    if (anchorRef.current) observer.observe(anchorRef.current);
+    window.addEventListener("resize", place);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", place);
+    };
   }, [open, place, view, total, !!auto, settings.persistent]);
 
   useEffect(() => {
@@ -247,9 +334,17 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
       setHovered(null);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (view === "models") setView("dial");
-      else {
+      if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
+      e.stopPropagation();
+      if (view === "models") {
+        if (searchRef.current?.value) {
+          updateSearch("", null);
+          searchRef.current.focus();
+          return;
+        }
+        keyboardOpen.current = true;
+        setView("dial");
+      } else {
         setOpen(false);
         anchorRef.current?.focus({ preventScroll: true });
       }
@@ -267,12 +362,12 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
     if (!panel) return { tipLeft: 8, tipTop: 80, tipMax: TIP_W };
     const base = panel.getBoundingClientRect();
     const GAP = 5;
-    const flip = base.right + GAP + TIP_W > window.innerWidth - 8;
-    const room = flip ? Math.max(120, base.left - GAP - 8) : Math.max(120, window.innerWidth - 8 - (base.right + GAP));
+    const flip = base.right + GAP + TIP_W > window.innerWidth - 8 && base.left > window.innerWidth - base.right;
+    const room = (flip ? base.left : window.innerWidth - base.right) - GAP - 8;
     return {
-      tipLeft: flip ? undefined : clamp(base.right + GAP, 8, Math.max(8, window.innerWidth - TIP_W - 8)),
+      tipLeft: flip ? undefined : base.right + GAP,
       tipRight: flip ? Math.max(8, window.innerWidth - base.left + GAP) : undefined,
-      tipMax: Math.min(340, Math.max(TIP_W, room)),
+      tipMax: Math.min(340, room),
       tipTop: clamp(rowRect.top + rowRect.height / 2, 24, Math.max(24, window.innerHeight - 24)),
     };
   };
@@ -315,7 +410,7 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
             className={`ps-pop ${view === "models" ? "is-models" : ""}`}
             role="dialog"
             aria-label={t("推理强度")}
-            style={pos ? { left: `${pos.left}px`, top: `${pos.top}px` } : { left: "-9999px", top: "0px" }}
+            style={pos}
           >
             <div className="ps-head">
               <button
@@ -335,6 +430,8 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
               <button
                 type="button"
                 className={`ps-segment ${view === "models" ? "is-open" : ""}`}
+                aria-label={t("选择模型") + " · " + fullModelName}
+                title={t("搜索模型或提供商")}
                 onClick={() => setView((v) => (v === "models" ? "dial" : "models"))}
               >
                 <span className="ps-title" style={{ color: tone || undefined }}>{currentLabel || t("选择模型")}</span>
@@ -343,10 +440,8 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
                     {t(QUOTA_HINT)}
                   </span>
                   <span className="ps-sub">
-                    <span title={fullModelName}>{compactModelName}</span>
-                    <svg width="10" height="10" viewBox="0 0 16 16" fill="none">
-                      <path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
+                    <span>{compactModelName}</span>
+                    <Search size={14} aria-hidden />
                   </span>
                 </span>
               </button>
@@ -407,65 +502,110 @@ export const PowerSlider: React.FC<PowerSliderProps> = ({
             className="ps-models"
             role="dialog"
             aria-label={t("选择模型")}
-            style={
-              pos
-                ? pos.placedBelow
-                  ? {
-                      left: `${pos.left}px`,
-                      top: `${pos.top}px`,
-                    }
-                  : {
-                      left: `${pos.left}px`,
-                      bottom: `${window.innerHeight - (pos.top + measuredCardHRef.current)}px`,
-                    }
-                : { left: "-9999px", top: "0px" }
-            }
+            style={pos}
           >
-            <div className="ps-models-head">{t("选择模型")}</div>
-            <div className="ps-models-body" onMouseLeave={() => setHovered(null)}>
-              <div className="ps-group-head">
-                <div className="ps-group-name">{t("默认")}</div>
-                <div className="ps-group-sub">{t("后端实时可用模型")}</div>
-              </div>
-              {models.length === 0 ? (
-                <div style={{ padding: "8px 10px", fontSize: 12, color: "var(--ps-dim)" }}>
-                  {t("暂无可用模型（请先登录）")}
-                </div>
-              ) : (
-                models.map((m) => {
-                  const selected = m.modelId === selectedModel;
-                  return (
-                    <button
-                      key={m.modelId}
-                      type="button"
-                      className="ps-row"
-                      onClick={() => {
-                        if (!selected) {
-                          const next = effortAfterSwitch(catalog, m, settings.carryEffort, settings.showOff);
-                          onSelectModel(m.modelId, next);
-                        }
-                        setView("dial");
-                        setHovered(null);
-                      }}
-                      onMouseEnter={(e) => {
-                        if (window.matchMedia?.("(hover: none)")?.matches) return;
-                        const blurb = t(modelBlurb(m));
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        setHovered({ text: blurb, ...computeTipPlacement(rect) });
-                      }}
-                    >
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {m.name || m.modelId}
-                      </span>
-                      {selected && (
-                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                          <path d="M3.2 8.4l3.1 3.1 6.5-7" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                      )}
-                    </button>
-                  );
-                })
+            <div className="ps-model-search-bar">
+              <Search size={16} aria-hidden />
+              <input
+                ref={searchRef}
+                className="ps-model-search"
+                role="combobox"
+                autoComplete="off"
+                spellCheck={false}
+                readOnly={!!switching}
+                placeholder={t("搜索模型或提供商")}
+                aria-label={t("搜索模型或提供商")}
+                aria-controls={listId}
+                aria-expanded="true"
+                aria-activedescendant={current >= 0 ? listId + "-" + current : undefined}
+                value={query}
+                onChange={e => updateSearch(e.target.value)}
+                onKeyDown={e => {
+                  e.stopPropagation();
+                  if (e.nativeEvent.isComposing || e.keyCode === 229 || switching) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    if (!e.repeat && matches[current]) {
+                      keyboardOpen.current = true;
+                      void pick(matches[current]);
+                    }
+                  } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setHovered(null);
+                    if (matches.length) {
+                      const step = e.key === "ArrowUp" ? -1 : 1;
+                      setCursor((current + step + matches.length) % matches.length);
+                    }
+                  }
+                }}
+              />
+              {query && (
+                <button type="button" aria-label={t("清空")} disabled={!!switching}
+                  onClick={() => { updateSearch(""); searchRef.current?.focus(); }}>
+                  <X size={15} aria-hidden />
+                </button>
               )}
+            </div>
+            {providers.size > 1 && (
+              <div className="ps-provider-filters" role="group" aria-label={t("模型提供商")}>
+                {([[null, t("全部")], ...providers] as const).map(([id, label]) => (
+                  <button type="button" key={id ?? "all"} className="ps-provider-filter"
+                    disabled={!!switching} aria-pressed={id === filter} title={label}
+                    onClick={() => {
+                      updateSearch(query, id);
+                      searchRef.current?.focus({ preventScroll: true });
+                    }}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {switchError && <div className="ps-no-results" role="alert">{t("切换模型失败，请重试。")}</div>}
+            <div id={listId} className="ps-models-body" role="listbox" aria-label={t("选择模型")}
+              aria-busy={!!switching} onMouseLeave={() => setHovered(null)} onScroll={() => setHovered(null)}>
+              {matches.length === 0 && (
+                <div className="ps-no-results" role="status">
+                  {entries.length ? t("未找到匹配的模型") : t("暂无可用模型（请先登录）")}
+                </div>
+              )}
+              {matches.map((row, i) => {
+                const { model, external, provider, label, title } = row;
+                const chosen = !external && model.modelId === selectedModel;
+                const showGroup = (external || (filter === null && providers.size > 1)) && matches[i - 1]?.provider !== provider;
+                return (
+                  <React.Fragment key={provider + ":" + model.modelId}>
+                    {showGroup && (
+                      <div className="ps-group-head" role="presentation">
+                        <span>{label || t("默认")}</span>
+                        {external && <span>{t("切换并新建对话")}</span>}
+                      </div>
+                    )}
+                    <button
+                      id={listId + "-" + i}
+                      className={"ps-row" + (i === current ? " is-highlighted" : "")}
+                      type="button"
+                      role="option"
+                      aria-selected={chosen}
+                      aria-label={[title, label, external && t("切换并新建对话")].filter(Boolean).join(" · ")}
+                      disabled={!!switching}
+                      tabIndex={-1}
+                      onClick={() => void pick(row)}
+                      onMouseEnter={e => {
+                        if (window.matchMedia("(hover: none)").matches) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const panel = modelsRef.current!.getBoundingClientRect();
+                        if (Math.max(panel.left, window.innerWidth - panel.right) < 180) return;
+                        setHovered({ text: t(modelBlurb(model)), ...computeTipPlacement(rect) });
+                      }}
+                      onMouseMove={() => { if (current !== i) setCursor(i); }}
+                    >
+                      <span>{title}</span>
+                      {switching === model ? <Loader2 className="spin" size={16} aria-hidden />
+                        : chosen && <Check size={16} aria-hidden />}
+                    </button>
+                  </React.Fragment>
+                );
+              })}
             </div>
           </div>,
           document.body

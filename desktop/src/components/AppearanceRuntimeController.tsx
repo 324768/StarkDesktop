@@ -176,7 +176,7 @@ export const AppearanceRuntimeController: React.FC<{
     `
       : "";
 
-    tag.textContent = `
+    const styles = `
       ${colorVarsBlock}
       html, body, #root {
         font-family: ${uiFontMeta.family};
@@ -209,6 +209,9 @@ export const AppearanceRuntimeController: React.FC<{
       ${fullWidthCss}
       ${reduceMotionCss}
     `;
+    // Typing, streaming and sidebar animation can all re-render the app.
+    // Keep the style sheet (and Chromium's parsed rules) when nothing changed.
+    if (tag.textContent !== styles) tag.textContent = styles;
   }, [cfg, profile, effectiveTheme]);
 
   return null;

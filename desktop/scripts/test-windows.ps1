@@ -45,6 +45,8 @@ try {
         Invoke-StarkCheck "build" npm.cmd @("run", "build")
         Invoke-StarkCheck "unit" node @("--test", "--test-concurrency=2", "--test-reporter=spec", "test/*.test.cjs", "test/*.test.mjs")
         Invoke-StarkCheck "chat" node @("test/workspace-chat-ui.smoke.cjs")
+        Invoke-StarkCheck "picker" node @("test/model-picker.smoke.cjs")
+        Invoke-StarkCheck "providers" node @("test/chief-electron.smoke.cjs", "--models")
         Invoke-StarkCheck "freedive-ui" node @("test/freedive-ui.smoke.cjs")
         Invoke-StarkCheck "team" node @("test/chief-electron.smoke.cjs")
         Invoke-StarkCheck "workspace" node @("test/chief-electron.smoke.cjs", "--workspace")

@@ -152,7 +152,9 @@ function buildManagedTomlBlock(store, hasExternalModelsSection = false, rewrite 
     const catalogKey = makeCatalogKey(activeCustom.id, firstModel);
     lines.push("[models]");
     lines.push(`default = ${tomlString(catalogKey)}`);
-    if (activeCustom.quickId) lines.push(`session_summary = ${tomlString(catalogKey)}`);
+    if (activeCustom.quickId || activeCustom.useForSessionSummary) {
+      lines.push(`session_summary = ${tomlString(catalogKey)}`);
+    }
     lines.push("");
   }
 
@@ -253,7 +255,8 @@ function syncProvidersToGrokConfig(store) {
     if (activeCustom && Array.isArray(activeCustom.models) && activeCustom.models.length > 0) {
       const catalogKey = makeCatalogKey(activeCustom.id, activeCustom.models[0]);
       cleaned = cleaned.replace(/^([ \t]*\[models\][ \t]*\r?\n?)([\s\S]*?)(?=^[ \t]*\[|(?![\s\S]))/m, (_, hdr, body) => {
-        const keys = activeCustom.quickId ? ["default", "session_summary"] : ["default"];
+        const keys = activeCustom.quickId || activeCustom.useForSessionSummary
+          ? ["default", "session_summary"] : ["default"];
         for (const key of keys) {
           const line = key + " = " + tomlString(catalogKey);
           const pattern = new RegExp("^[ \\t]*" + key + "\\s*=.*$", "m");
@@ -346,6 +349,7 @@ function saveProvider(input) {
     // Preserve existing cc-switch quotaConfig unless explicitly passed
     record.quotaConfig =
       input.quotaConfig !== undefined ? input.quotaConfig : store.providers[idx].quotaConfig;
+    if (store.providers[idx].useForSessionSummary) record.useForSessionSummary = true;
     store.providers[idx] = record;
   } else {
     if (input.quotaConfig !== undefined) record.quotaConfig = input.quotaConfig;

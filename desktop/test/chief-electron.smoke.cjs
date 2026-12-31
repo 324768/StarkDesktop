@@ -33,7 +33,11 @@ function prepare(home, baseUrl) {
       id: "smoke", name: "Local smoke", kind: "custom", apiBackend: "chat_completions",
       baseUrl, models, apiKey: "local-fixture", authMode: "api_key",
       modelContextWindows: process.argv.includes("--workspace") ? undefined : { "smoke-writer": 512000 },
-    }, ...(process.argv.includes("--workspace") ? [{
+    }, ...(process.argv.includes("--models") ? [{
+      id: "deepseek", name: "DeepSeek", kind: "deepseek", apiBackend: "chat_completions",
+      baseUrl: baseUrl.replace("/v1", "/ds"), models: ["deepseek-flash", "deepseek-v4-pro"],
+      authMode: "api_key", apiKey: "ds-fixture",
+    }] : []), ...(process.argv.includes("--workspace") ? [{
       id: "stark-quick-openai", name: "GPT Fixture", kind: "custom", quickId: "openai",
       apiBackend: "chat_completions", baseUrl, models: ["gpt-5.4-mini", "gpt-6.3-astra"],
       authMode: "none", sealedKey: "unused-fixture",
@@ -111,14 +115,22 @@ function localModel() {
         res.writeHead(200, { "Content-Type": "application/json" });
         return res.end(JSON.stringify({ data: models.map(id => ({ id })) }));
       }
-      assert.equal(req.url, "/v1/chat/completions");
+      const ds = process.argv.includes("--models") && req.url === "/ds/chat/completions";
+      if (!ds) assert.equal(req.url, "/v1/chat/completions");
       const chunks = [];
       for await (const bytes of req) chunks.push(bytes);
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       const raw = JSON.stringify(body);
       if (raw.includes(sentinel)) failures.push("Private member, memory or other chat reached a request");
       const { model, messages, stream } = body;
-      assert.ok(models.includes(model), "unrecognized model");
+      if (ds) {
+        assert.ok(["deepseek-flash", "deepseek-v4-pro"].includes(model));
+        assert.equal(req.headers.authorization, "Bearer ds-fixture");
+        assert.ok(!raw.includes("ORIGINAL_PROVIDER_ONLY"), "prior history crossed providers");
+      } else {
+        assert.ok(!raw.includes("DEEPSEEK_ONLY"), "DeepSeek history crossed providers");
+        assert.ok(models.includes(model), "unrecognized model");
+      }
       if (model === "smoke-title") return completion(res, model, "Smoke", stream);
       const system = messages.filter(m => m.role === "system" || m.role === "developer").map(text).join("\n");
       // ACP may append MCP status reminders to the user query and request separate
@@ -605,6 +617,12 @@ async function main() {
     console.log("Windows Ctrl+B toggled the sidebar both ways");
     const profile = await page.evaluate(() => window.stark.getAppInfo());
     assert.equal(profile.starkDir, path.join(home, ".stark"));
+    if (process.argv.includes("--models")) {
+      await require("./workspace-models-electron.cjs")({ app, page, fixture, cwd, until });
+      assert.deepEqual(fixture.failures, []);
+      console.log("PASS");
+      return;
+    }
     if (process.argv.includes("--workspace")) {
       await require("./workspace-electron.cjs")({ app, page, fixture, cwd, home });
       assert.deepEqual(fixture.failures, []);

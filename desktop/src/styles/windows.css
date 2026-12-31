@@ -1,0 +1,95 @@
+/* The shared navigation keeps the original dimensions outside Windows. */
+.sidebar-history {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sidebar-history .icon-btn { width: 26px; height: 26px; }
+.sidebar-history .icon-btn:disabled { opacity: .35; }
+.sidebar-row2 .sidebar-activity-btn { width: 28px; height: 28px; }
+
+/* Use the OS caption inset instead of assuming a fixed DPI or zoom level. */
+.windows-desktop {
+  --win-bar: max(44px, env(titlebar-area-height, 44px));
+  --win-caption: clamp(0px, 100vw - env(titlebar-area-width, calc(100vw - 138px)), 40vw);
+  --win-inset: calc(var(--win-caption) + 12px);
+}
+
+.windows-desktop :is(.ps-root, .ps-pop, .ps-models, .ps-tip, .shortcut-hint) {
+  font-family: inherit;
+}
+
+.windows-desktop .windows-app-menu {
+  position: fixed;
+  top: calc((var(--win-bar) - 34px) / 2);
+  left: 9px;
+  z-index: 30;
+}
+
+.windows-desktop .sidebar-header { min-width: 248px; }
+.windows-desktop .sidebar-row1 {
+  height: var(--win-bar);
+  padding: 0 10px 0 46px;
+}
+
+.windows-desktop .sidebar-history { gap: 2px; }
+.windows-desktop .sidebar-history .icon-btn:disabled { cursor: default; opacity: .48; background: transparent; }
+.windows-desktop .sidebar-header .mode-switch-card { top: 100%; }
+.windows-desktop .sidebar-row2 { height: 40px; margin-bottom: 6px; }
+
+.windows-desktop :is(.sidebar-header, .topbar, .profile-topbar) .icon-btn,
+.windows-desktop .windows-app-menu {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  padding: 0;
+  flex-shrink: 0;
+  color: var(--text-primary);
+}
+
+.windows-desktop :is(.sidebar-header, .topbar) .icon-btn svg { width: 18px; height: 18px; }
+.windows-desktop :is(.sidebar-header, .topbar) .sidebar-toggle-btn svg,
+.windows-desktop .sidebar-history .icon-btn svg { width: 20px; height: 20px; }
+.windows-desktop .brand-switcher { font-size: max(16px, 1.14rem); font-weight: 650; }
+.windows-desktop .sidebar-nav-item { font-size: max(14px, 1rem); min-height: 36px; }
+.windows-desktop .sidebar-nav-icon svg { width: 17px; height: 17px; }
+
+.windows-desktop :is(.topbar, .side-pane-tabs, .settings-content-dragbar) {
+  height: var(--win-bar);
+}
+
+.windows-desktop .topbar .thread-title-btn {
+  font-size: max(15px, 1.07rem);
+  font-weight: 600;
+  min-height: 34px;
+  min-width: 0;
+}
+
+.windows-desktop .topbar-right { flex-shrink: 0; gap: 2px; }
+.windows-desktop .topbar-left { flex-shrink: 1; }
+.windows-desktop :is(.profile-topbar, .sbot-chat-head) { min-height: var(--win-bar); }
+.windows-desktop :is(.profile-topbar, .sbot-chat-head, .topbar).sidebar-collapsed { padding-left: 46px; }
+
+/* Only the rightmost header shares its row with minimize/maximize/close. */
+.windows-desktop .workspace-split:not(.has-right-pane) .topbar,
+.windows-desktop .side-pane-tabs,
+.windows-desktop .profile-topbar,
+.windows-desktop .sbot-shell:not(:has(.sbot-drawer)) .sbot-chat-head {
+  padding-right: var(--win-inset);
+}
+
+.windows-desktop .sbot-drawer { margin-top: var(--win-bar); }
+.windows-desktop .summary-drawer {
+  margin-top: var(--win-bar);
+  height: calc(100% - var(--win-bar) - 8px);
+}
+.windows-desktop .settings-sidebar-top { padding-top: var(--win-bar); }
+.windows-desktop .settings-content { padding-top: calc(var(--win-bar) + 8px); }
+
+.windows-desktop .sidebar {
+  transition: width 155ms ease-out, min-width 155ms ease-out;
+}
+.windows-desktop :is(.topbar, .profile-topbar, .sbot-chat-head) {
+  transition: padding-left 155ms ease-out;
+}

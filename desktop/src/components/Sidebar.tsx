@@ -635,7 +635,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside className={`sidebar ${collapsed ? "collapsed" : ""}`}>
-      <div ref={headerRef} style={{ position: "relative" }}>
+      <div ref={headerRef} className="sidebar-header" style={{ position: "relative" }}>
         <div className="sidebar-row1 drag-region">
           <button
             className="icon-btn no-drag sidebar-toggle-btn"
@@ -644,10 +644,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <CodexSidebarToggleIcon size={19} />
           </button>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }} className="no-drag">
+          <div className="sidebar-history no-drag">
             <button
               className="icon-btn"
-              style={{ width: 26, height: 26, opacity: canGoBack ? 1 : 0.35 }}
+              aria-label={t("后退")}
               disabled={!canGoBack}
               onClick={onGoBack}
               title={t("后退")}
@@ -656,7 +656,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
             <button
               className="icon-btn"
-              style={{ width: 26, height: 26, opacity: canGoForward ? 1 : 0.35 }}
+              aria-label={t("前进")}
               disabled={!canGoForward}
               onClick={onGoForward}
               title={t("前进")}
@@ -682,8 +682,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
             <button
-              className={`icon-btn ${notifOpen ? "active" : ""}`}
-              style={{ width: 28, height: 28 }}
+              className={`icon-btn sidebar-activity-btn ${notifOpen ? "active" : ""}`}
               onClick={() => {
                 setBrandMenuOpen(false);
                 setNotifOpen((v) => !v);
@@ -693,8 +692,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <Bell size={15} strokeWidth={1.65} />
             </button>
             <button
-              className={`icon-btn ${searchOpen ? "active" : ""}`}
-              style={{ width: 28, height: 28 }}
+              className={`icon-btn sidebar-activity-btn ${searchOpen ? "active" : ""}`}
               onClick={() => {
                 setSearchOpen((v) => !v);
                 if (searchOpen) setSearchQuery("");
@@ -756,7 +754,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
 
         {notifOpen && (
-          <div className="popover-menu" style={{ left: 10, top: 76, width: 228 }}>
+          <div className="popover-menu" style={{ left: 10, top: "100%", width: 228 }}>
             <div style={{ padding: "6px 10px", fontSize: 12, fontWeight: 600, color: "var(--text-secondary)" }}>
               {t("运行状态")}
             </div>

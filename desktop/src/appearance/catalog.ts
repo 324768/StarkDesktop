@@ -140,7 +140,9 @@ export const UI_FONT_CATALOG: FontOptionMeta[] = [
     label: "系统",
     category: "system",
     source: "system",
-    family: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif',
+    family: typeof navigator !== "undefined" && /^Win/.test(navigator.platform)
+      ? '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif'
+      : '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif',
     sample: "S.T.A.R.K. 系统默认",
   },
   {

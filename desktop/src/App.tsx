@@ -266,6 +266,9 @@ export const App: React.FC = () => {
   const revising = useRef(new Set<string>());
   const sendingDrafts = useRef(new Set<string>());
   const [models, setModels] = useState<ModelOption[]>([]);
+  const [providerModels, setProviderModels] = useState<ModelOption[]>([]);
+  const switchingModel = useRef(false);
+  const [switchingProvider, setSwitchingProvider] = useState(false);
   const [selectedModel, setSelectedModel] = useState("");
   const [reasoningEffort, setReasoningEffort] = useState("");
   const modelsRef = useRef(models);
@@ -534,6 +537,16 @@ export const App: React.FC = () => {
   }, [desktopState.theme]);
 
   // Keep selectedModel strictly aligned when the active provider switches
+  useEffect(() => window.stark.onModelCatalogChanged(setModels), []);
+  useEffect(() => {
+    if (!backendStatus?.running) return;
+    let cancelled = false;
+    window.stark.otherProviderModels().then(list => {
+      if (!cancelled) setProviderModels(list);
+    }).catch(() => { if (!cancelled) setProviderModels([]); });
+    return () => { cancelled = true; };
+  }, [models, backendStatus?.running]);
+
   useEffect(() => {
     if (!models.length) return;
     if (!models.some((m) => m.modelId === selectedModel)) {
@@ -1644,6 +1657,12 @@ export const App: React.FC = () => {
     directText?: string
   ) => {
     if (!activeSessionId && sessionStart === "starting") return;
+    if (switchingModel.current) return;
+    const prior = activeSessionId && selectionFor(activeSessionId)?.modelId;
+    if (prior && providerModels.some(m => m.modelId === prior) && !models.some(m => m.modelId === prior)) {
+      showToast(tr("请切回这段对话的原服务商，或新建对话。"));
+      return;
+    }
     const revision = opts?.revision;
     if (activeSessionId && revising.current.has(activeSessionId) && !revision) return;
     if (activeSessionId && directText === undefined && sendingDrafts.current.has(activeSessionId)) return;
@@ -2549,6 +2568,38 @@ export const App: React.FC = () => {
       setAuthBusy(null);
     }
   }
+
+  const switchProvider = async (model: ModelOption) => {
+    if (!model.providerId || switchingModel.current) return false;
+    if (sessionStart === "starting" || sendingDrafts.current.size || Object.values(runningSessions).some(Boolean)) {
+      showToast(tr("有任务正在运行，请等完成后再切换服务商。"));
+      return false;
+    }
+    switchingModel.current = true;
+    setSwitchingProvider(true);
+    try {
+      const result = await window.stark.switchWorkspaceModel({ providerId: model.providerId, modelId: model.modelId });
+      if (!result.ok) {
+        if (result.busy) showToast(tr("有任务正在运行，请等完成后再切换服务商。"));
+        else showToast(tr("切换模型失败，请重试。"));
+        return false;
+      }
+      const target = result.models.find(m => m.providerId === model.providerId && m.modelId === model.modelId);
+      if (!target) throw new Error("Model unavailable after provider switch");
+      setModels(result.models);
+      setSelectedModel(target.modelId);
+      setReasoningEffort(effortCatalog(target, "", false).defaultLevel?.id ?? "");
+      // Keep drafts keyed to their original thread. An unsent new-chat draft stays visible.
+      if (activeSessionId && activeSessionRef.current === activeSessionId) handleNewThread(activeCwd);
+      return true;
+    } catch {
+      showToast(tr("切换模型失败，请重试。"));
+      return false;
+    } finally {
+      switchingModel.current = false;
+      setSwitchingProvider(false);
+    }
+  };
 
   const changeSelection = async (modelId: string | null, effort: string) => {
     if (modelId) setSelectedModel(modelId);
@@ -3757,12 +3808,14 @@ export const App: React.FC = () => {
                     updateState({ followUpMode: "steer" });
                     showToast(tr("已关闭排队，后续消息将直接引导当前运行"));
                   }}
-                  disabled={!backendStatus?.running || (!activeSessionId && sessionStart === "starting")}
+                  disabled={switchingProvider || !backendStatus?.running || (!activeSessionId && sessionStart === "starting")}
                   onConfigureModels={() => {
                     setSettingsSection("providers");
                     setSettingsOpen(true);
                   }}
                   models={models}
+                  providerModels={providerModels}
+                  onSwitchProvider={switchProvider}
                   selectedModel={selectedModel}
                   onSelectModel={async (mId, effort) => {
                     const prevModel = models.find((m) => m.modelId === selectedModel)?.name || selectedModel;

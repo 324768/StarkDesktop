@@ -63,6 +63,8 @@ interface ComposerProps {
   onDisableQueueMode?: () => void;
   disabled: boolean;
   models: ModelOption[];
+  providerModels?: ModelOption[];
+  onSwitchProvider?: (model: ModelOption) => Promise<boolean>;
   selectedModel: string;
   onConfigureModels?: () => void;
   sessionKey: string;
@@ -177,6 +179,8 @@ export const Composer: React.FC<ComposerProps> = ({
   onDisableQueueMode,
   disabled,
   models,
+  providerModels,
+  onSwitchProvider,
   selectedModel,
   onConfigureModels,
   onSelectModel,
@@ -1394,7 +1398,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 </div>
               )}
 
-              {!models.length && onConfigureModels ? (
+              {!models.length && !providerModels?.length && onConfigureModels ? (
                 <button type="button" className="btn-secondary" onClick={onConfigureModels}>
                   {t("配置模型")}
                 </button>
@@ -1405,6 +1409,8 @@ export const Composer: React.FC<ComposerProps> = ({
                   setGoalMode(true);
                 }}
                 models={models}
+                providerModels={providerModels}
+                onSwitchProvider={onSwitchProvider}
                 selectedModel={selectedModel}
                 onSelectModel={onSelectModel}
                 reasoningEffort={reasoningEffort}
