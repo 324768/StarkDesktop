@@ -32,7 +32,7 @@ interface ProvidersSectionProps {
   models: ModelOption[];
   backendStatus: BackendStatus | null;
   onModelsUpdated: (nextModels: ModelOption[], preferredModelId?: string) => void;
-  onSelectModelAndBack?: (modelId: string) => void;
+  onSelectModelAndBack?: (model: ModelOption) => void;
 }
 
 interface ProviderPreset {
@@ -572,7 +572,7 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
                       className="provider-model-chip"
                       style={{ cursor: "pointer" }}
                       title={t("点击切换到此模型")}
-                      onClick={() => onSelectModelAndBack?.(m.modelId)}
+                      onClick={() => onSelectModelAndBack?.(m)}
                     >
                       {m.name || m.modelId}
                     </button>
@@ -659,7 +659,7 @@ export const ProvidersSection: React.FC<ProvidersSectionProps> = ({
                               const catalogMatch = available.find((m) =>
                                 m.providerId === p.id && (m.modelId === mId || m.modelId === `${p.id}/${mId}`)
                               );
-                              onSelectModelAndBack?.(catalogMatch?.modelId || `${p.id}/${mId}`);
+                              if (catalogMatch) onSelectModelAndBack?.(catalogMatch);
                             }}
                           >
                             {mId}

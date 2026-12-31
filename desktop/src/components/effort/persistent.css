@@ -1,0 +1,104 @@
+/* dsh-codex-effort-slider v2.0.8 (MIT). The 44-unit canvas is painted at 1.5 units per CSS pixel. */
+.ces-p-pad {
+  height: 29.333px;
+  width: 100%;
+  position: relative;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  isolation: isolate;
+  cursor: grab;
+  direction: ltr;
+}
+
+.ces-p-lane {
+  position: absolute;
+  inset: 0.666px 36px 0.666px 0;
+  border-radius: 999px;
+  background: var(--ps-track, var(--border-subtle));
+  box-shadow: 0 0 9px color-mix(in srgb, var(--ces-tone) 26%, transparent);
+}
+
+.ces-p-pad canvas {
+  display: block;
+  pointer-events: none;
+  position: absolute;
+  max-width: none;
+}
+
+.ces-p-stars {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.ces-p-glass {
+  top: -8px;
+  left: -8px;
+  width: calc(100% + 16px);
+  height: calc(100% + 16px);
+}
+
+.ces-p-pad input.ces-p-range {
+  position: absolute;
+  inset: 0 auto 0 0;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  width: calc(100% - 30px);
+  height: 100%;
+  touch-action: none;
+  cursor: inherit;
+}
+
+.ces-p-pad:not([data-phase="on"]):has(input:focus-visible) .ces-p-lane,
+.ces-p-pad[data-phase="on"]:has(input:focus-visible),
+.ces-p-button:focus-visible {
+  border-radius: 999px;
+  outline: 2px solid var(--ces-tone);
+  outline-offset: 2px;
+}
+
+.ces-p-button {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  inset: 0 0 0 auto;
+  border: none;
+  padding: 0;
+  margin: 0;
+  width: 30px;
+  height: 100%;
+  border-radius: 999px;
+  background: transparent;
+  color: #777783;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.ces-p-button svg {
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .ces-p-pad[data-motion="on"] .ces-p-button svg {
+    transition: transform 140ms ease;
+  }
+
+  .ces-p-pad[data-motion="on"] .ces-p-button:hover svg {
+    transform: scale(1.08);
+  }
+}
+
+.ces-p-pad[data-grab],
+.ces-p-pad[data-grab] .ces-p-button {
+  cursor: grabbing;
+}
+
+.ces-p-pad:has(input:disabled),
+.ces-p-button:disabled {
+  cursor: default;
+}

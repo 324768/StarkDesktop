@@ -221,7 +221,8 @@ class ConnectionsService extends EventEmitter {
     super();
     this.httpServer = null;
     this.boundPort = null;
-    this.activePairing = null; // { code, pin, expiresAt }
+    this.activePairing = null; // { id, code, pin, expiresAt }
+    this.pairingRevision = 0;
     this.sseClients = new Map(); // clientId -> { res, deviceId }
     this.pendingPermissions = new Map(); // rpcId -> payload
     this.tunnelProc = null;
@@ -239,6 +240,7 @@ class ConnectionsService extends EventEmitter {
       listSkills: async () => [],
       newSession: async () => ({}),
       sendPrompt: async () => ({}),
+      rewindSession: async () => ({ ok: false, error: "当前服务不支持撤回消息。" }),
       cancelSession: async () => ({ ok: true }),
       setConfigOption: async () => ({ ok: true }),
       respondPermission: async () => ({ ok: true }),
@@ -476,12 +478,12 @@ class ConnectionsService extends EventEmitter {
       if (req.method === "POST" && pathname === "/api/pair") {
         const body = await readBodyJson(req);
         const code = String(body.code || body.pin || "").trim();
-        if (!this.activePairing || Date.now() > this.activePairing.expiresAt) {
-          sendJson(400, { ok: false, error: "配对码已过期，请在 Mac 上重新点击「添加」生成新二维码" });
+        if (!this.activePairing || Date.now() >= this.activePairing.expiresAt) {
+          sendJson(400, { ok: false, error: "配对码已失效，请重新扫描 Mac 上的最新二维码" });
           return;
         }
         if (code !== this.activePairing.code && code !== this.activePairing.pin) {
-          sendJson(403, { ok: false, error: "配对码不正确" });
+          sendJson(403, { ok: false, error: "配对码不正确或已刷新，请重新扫描 Mac 上的最新二维码" });
           return;
         }
 
@@ -509,7 +511,8 @@ class ConnectionsService extends EventEmitter {
         store.pairedDevices.unshift(device);
         writeStore(store);
 
-        // Rotate pairing code after use for security
+        // Consume both credentials and discard any QR still being rendered.
+        this.pairingRevision++;
         this.activePairing = null;
         this.emitStateChanged();
 
@@ -579,7 +582,7 @@ class ConnectionsService extends EventEmitter {
           desktopUi,
           models: Array.isArray(modelMeta?.models) ? modelMeta.models : [],
           currentModelId: modelMeta?.currentModelId || "",
-          reasoningEffort: modelMeta?.reasoningEffort || "high",
+          reasoningEffort: modelMeta?.reasoningEffort ?? "high",
           webSearchMode: modelMeta?.webSearchMode || "auto",
           sessions: Array.isArray(sessions) ? sessions.slice(0, 80) : [],
           pendingPermissions: Array.from(this.pendingPermissions.values()),
@@ -705,6 +708,17 @@ class ConnectionsService extends EventEmitter {
         return;
       }
 
+      if (req.method === "POST" && pathname === "/api/rewind") {
+        if (device.permissions?.canChat !== true) {
+          sendJson(403, { ok: false, error: "此设备未获得对话控制权限" });
+          return;
+        }
+        const body = await readBodyJson(req);
+        const result = await this.handlers.rewindSession(body);
+        sendJson(result.ok ? 200 : 409, result);
+        return;
+      }
+
       if (req.method === "POST" && pathname === "/api/cancel") {
         const body = await readBodyJson(req);
         if (body.sessionId) {
@@ -807,6 +821,8 @@ class ConnectionsService extends EventEmitter {
 
   async stopServer() {
     this.stopTunnel();
+    this.pairingRevision++;
+    this.activePairing = null;
     for (const entry of this.sseClients.values()) {
       try {
         entry.res.end();
@@ -818,7 +834,6 @@ class ConnectionsService extends EventEmitter {
       this.httpServer = null;
     }
     this.boundPort = null;
-    this.activePairing = null;
     const store = readStore();
     store.server.enabled = false;
     writeStore(store);
@@ -826,14 +841,16 @@ class ConnectionsService extends EventEmitter {
     return { ok: true };
   }
 
-  async createPairingSession(accessMode = "auto") {
+  async createPairingSession(accessMode = "auto", renewId) {
+    // A delayed timer may only renew its own unused session, never restart the gateway.
+    if (renewId !== undefined && (!this.httpServer || this.activePairing?.id !== renewId)) {
+      return { ok: false, reason: "inactive" };
+    }
+    const revision = ++this.pairingRevision;
     if (!this.httpServer) {
       await this.startServer();
     }
     const code = crypto.randomBytes(12).toString("hex");
-    const pin = String(crypto.randomInt(100000, 999999));
-    const expiresAt = Date.now() + 5 * 60 * 1000;
-    this.activePairing = { code, pin, expiresAt };
 
     const urls = this.getBaseUrls();
     let baseUrl = urls.lanUrl;
@@ -851,8 +868,21 @@ class ConnectionsService extends EventEmitter {
       color: { dark: "#111827", light: "#ffffff" },
     });
 
+    // Publish only after rendering succeeds, and only if this request is still current.
+    if (revision !== this.pairingRevision || !this.httpServer) {
+      return { ok: false, reason: "inactive" };
+    }
+    const id = crypto.randomUUID();
+    let pin;
+    do {
+      pin = String(crypto.randomInt(100000, 1000000));
+    } while (pin === this.activePairing?.pin);
+    const expiresAt = Date.now() + 5 * 60 * 1000;
+    this.activePairing = { id, code, pin, expiresAt };
+    this.emitStateChanged();
     return {
       ok: true,
+      id,
       code,
       pin,
       expiresAt,
@@ -1571,6 +1601,7 @@ class ConnectionsService extends EventEmitter {
     const discoveredSshHosts = this.parseSshConfigFile();
 
     return {
+      activePairingId: this.activePairing?.id ?? null,
       server: {
         running: Boolean(this.httpServer && this.boundPort),
         port: this.boundPort || store.server.port || 38420,

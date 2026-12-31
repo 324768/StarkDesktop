@@ -3,8 +3,9 @@ import {
   ArrowUp,
   Box,
   Camera,
-  Check,
+  ChevronDown,
   ChevronRight,
+  Folder,
   FolderUp,
   GitBranch,
   Globe,
@@ -19,30 +20,33 @@ import {
   Search,
   SlidersHorizontal,
   Square,
+  SquarePen,
   Terminal,
 } from "lucide-react";
-import type { ChatMessage, EffectiveTheme, GitRepoStatus, LogoSeries, LogoVariant } from "../types";
+import type { ChatMessage, EffectiveTheme, GitRepoStatus, LogoSeries, LogoVariant, ModelOption } from "../types";
 import { I18nProvider } from "../i18n";
 import { MessageStream } from "../components/MessageStream";
 import { WelcomeView } from "../components/WelcomeView";
 import { StarkIcon } from "../components/StarkLogo";
+import { effortCatalog } from "../components/effort/levels";
+import { applySelection, pendingSelection, rememberSelection, selectionFor } from "../components/effort/session";
+import { MobileSliderPreferences } from "../components/effort/SliderPreferences";
+import type { EffortSliderSettings } from "../components/effort/settings";
+import { PowerSlider } from "../components/PowerSlider";
 import { applyAcpSessionUpdate, createMsgId, finalizeStreamingTurn } from "../utils/acpMessageReducer";
+import { applyRemoteRewind, beforeMessage, rewindRequest } from "../utils/messageRevision";
 import ottyFaceUrl from "../assets/otty-face.svg";
 
 const TOKEN_KEY = "stark_remote_token_v1";
 
 interface RemoteSessionItem {
   sessionId: string;
+  modelId?: string;
+  reasoningEffort?: string;
   title?: string;
   cwd?: string;
+  projectRoot?: string;
   updatedAt?: string;
-}
-
-interface RemoteModelItem {
-  modelId: string;
-  name?: string;
-  description?: string;
-  providerName?: string;
 }
 
 interface RemotePluginItem {
@@ -65,6 +69,7 @@ interface DesktopUiSyncState {
   logoVariant: LogoVariant;
   welcomeLogoId: string | null;
   welcomeLogoScale: number;
+  effortSlider?: EffortSliderSettings | null;
   hasCustomWelcomeLogo: boolean;
   customLogoVersion: string;
   showThinkingOrb: boolean;
@@ -72,6 +77,8 @@ interface DesktopUiSyncState {
   voiceEnabled: boolean;
   voiceId: string;
   voiceLang: string;
+  projects?: string[];
+  pinnedProjects?: string[];
 }
 
 const DEFAULT_DESKTOP_UI: DesktopUiSyncState = {
@@ -89,14 +96,9 @@ const DEFAULT_DESKTOP_UI: DesktopUiSyncState = {
   voiceEnabled: true,
   voiceId: "Juniper",
   voiceLang: "zh-CN",
+  projects: [],
+  pinnedProjects: [],
 };
-
-const EFFORT_OPTIONS = [
-  { value: "low", label: "快速", desc: "轻量思考，即时响应" },
-  { value: "medium", label: "均衡", desc: "平衡速度与推理质量" },
-  { value: "high", label: "深度", desc: "深度推理，适合复杂任务" },
-  { value: "xhigh", label: "极致", desc: "最高推理预算，攻克难题" },
-];
 
 const QUICK_PHRASES = [
   "帮我检查当前项目的 git 变更并总结修改内容",
@@ -104,16 +106,6 @@ const QUICK_PHRASES = [
   "帮我梳理当前目录的核心架构和关键文件",
   "继续上次未完成的任务并汇报进度",
 ];
-
-function shortModelName(id?: string, name?: string): string {
-  const raw = String(name || id || "S.T.A.R.K.");
-  const cleaned = raw.replace(/\s*\([^)]*\)\s*$/, "").split("/").pop() || raw;
-  return cleaned.length > 18 ? `${cleaned.slice(0, 17)}…` : cleaned;
-}
-
-function effortLabel(val: string): string {
-  return EFFORT_OPTIONS.find((o) => o.value === val)?.label || "深度";
-}
 
 function webSearchLabel(mode: string): string {
   if (mode === "on") return "开启";
@@ -138,25 +130,15 @@ function detectDeviceLabel(): string {
   return "移动设备";
 }
 
-function groupSessionsByTime(list: RemoteSessionItem[]): Array<[string, RemoteSessionItem[]]> {
-  const now = new Date();
-  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const startYesterday = startToday - 86400000;
-  const start7d = startToday - 7 * 86400000;
-  const groups: Record<string, RemoteSessionItem[]> = {
-    今天: [],
-    昨天: [],
-    "7 天内": [],
-    更早: [],
-  };
-  for (const s of list) {
-    const ts = s.updatedAt ? Date.parse(s.updatedAt) : 0;
-    if (!ts || ts >= startToday) groups["今天"].push(s);
-    else if (ts >= startYesterday) groups["昨天"].push(s);
-    else if (ts >= start7d) groups["7 天内"].push(s);
-    else groups["更早"].push(s);
-  }
-  return Object.entries(groups).filter(([, items]) => items.length > 0);
+function normalizePath(p?: string): string {
+  return String(p || "").trim().replace(/\/+$/, "");
+}
+
+function baseName(p?: string): string {
+  const clean = normalizePath(p);
+  if (!clean) return "默认项目";
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || clean;
 }
 
 export const MobileApp: React.FC = () => {
@@ -185,18 +167,27 @@ export const MobileApp: React.FC = () => {
 
   const [sessions, setSessions] = useState<RemoteSessionItem[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>("");
+  const [selectedProjectCwd, setSelectedProjectCwd] = useState<string>("");
+  const [projectsSectionOpen, setProjectsSectionOpen] = useState(true);
+  const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
+  const [showAllByProject, setShowAllByProject] = useState<Record<string, boolean>>({});
   const [messagesBySession, setMessagesBySession] = useState<Record<string, ChatMessage[]>>({});
   const [runningSessions, setRunningSessions] = useState<Record<string, boolean>>({});
+  const [unreadSessionIds, setUnreadSessionIds] = useState<Record<string, boolean>>({});
   const [pendingPerms, setPendingPerms] = useState<any[]>([]);
   const [gitStatus, setGitStatus] = useState<GitRepoStatus | null>(null);
 
-  const [models, setModels] = useState<RemoteModelItem[]>([]);
+  const [models, setModels] = useState<ModelOption[]>([]);
   const [currentModelId, setCurrentModelId] = useState<string>("");
   const [reasoningEffort, setReasoningEffort] = useState<string>("high");
+  const [subagentBoost, setSubagentBoost] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("stark.subagentBoost") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [webSearchMode, setWebSearchMode] = useState<string>("auto");
-
-  const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
-  const [modelPopoverView, setModelPopoverView] = useState<"main" | "more" | "effort">("main");
 
   const [plusSheetView, setPlusSheetView] = useState<
     null | "main" | "plugins" | "skills" | "phrases" | "term" | "git" | "status"
@@ -209,6 +200,9 @@ export const MobileApp: React.FC = () => {
 
   const [draft, setDraft] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<Array<{ name: string; path: string }>>([]);
+  const draftOccupied = useRef(false);
+  draftOccupied.current = !!draft || pendingAttachments.length > 0;
+  const revising = useRef(new Set<string>());
   const [listening, setListening] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -291,15 +285,24 @@ export const MobileApp: React.FC = () => {
       if (st.desktopUi) {
         setDesktopUi((prev) => ({ ...prev, ...st.desktopUi }));
       }
-      if (Array.isArray(st.sessions)) setSessions(st.sessions);
-      if (Array.isArray(st.models)) {
-        setModels(st.models);
-        if (st.currentModelId) setCurrentModelId(st.currentModelId);
-        else if (st.models[0]?.modelId) {
-          setCurrentModelId((cur) => cur || st.models[0].modelId);
+      if (Array.isArray(st.sessions)) {
+        setSessions(st.sessions);
+        for (const thread of st.sessions as RemoteSessionItem[]) {
+          if (thread.modelId && !pendingSelection(thread.sessionId)) {
+            rememberSelection(thread.sessionId, [], { modelId: thread.modelId, effort: thread.reasoningEffort });
+          }
         }
       }
-      if (st.reasoningEffort) setReasoningEffort(st.reasoningEffort);
+      if (Array.isArray(st.models)) {
+        setModels(st.models);
+        if (!pendingSelection(activeSessionRef.current)) {
+          const saved = selectionFor(activeSessionRef.current);
+          const scoped = st.models.find((m: ModelOption) => m.modelId === saved?.modelId);
+          const model = scoped || st.models.find((m: ModelOption) => m.modelId === st.currentModelId) || st.models[0];
+          setCurrentModelId(model?.modelId || "");
+          setReasoningEffort(effortCatalog(model, scoped ? saved?.effort : st.reasoningEffort, true).selected?.id ?? "");
+        }
+      }
       if (st.webSearchMode) setWebSearchMode(st.webSearchMode);
       setPendingPerms(Array.isArray(st.pendingPermissions) ? st.pendingPermissions : []);
     } catch {
@@ -394,11 +397,19 @@ export const MobileApp: React.FC = () => {
           return;
         }
         if (msg.type === "session_created" && msg.session?.sessionId) {
+          const newSid = msg.session.sessionId as string;
           setSessions((prev) =>
-            prev.some((s) => s.sessionId === msg.session.sessionId)
+            prev.some((s) => s.sessionId === newSid)
               ? prev
               : [msg.session, ...prev]
           );
+          if (newSid !== activeSessionRef.current) {
+            setUnreadSessionIds((prev) => ({ ...prev, [newSid]: true }));
+          }
+          return;
+        }
+        if (msg.type === "session_rewound" && msg.sessionId) {
+          setMessagesBySession((prev) => applyRemoteRewind(prev, msg));
           return;
         }
         if (msg.type === "user_message" && msg.sessionId) {
@@ -430,7 +441,7 @@ export const MobileApp: React.FC = () => {
               text: msg.text || "",
               timestamp: ts,
             });
-            // Immediately show Desktop's 3D thinking orb placeholder on mobile
+            // Start the same waiting state as the desktop while the first chunk is pending.
             list.push({
               id: createMsgId("a"),
               role: "assistant",
@@ -445,6 +456,9 @@ export const MobileApp: React.FC = () => {
             return { ...prev, [sid]: list };
           });
           setRunningSessions((prev) => ({ ...prev, [sid]: true }));
+          if (sid !== activeSessionRef.current) {
+            setUnreadSessionIds((prev) => ({ ...prev, [sid]: true }));
+          }
           setSessions((prev) => {
             const hit = prev.find((s) => s.sessionId === sid);
             if (!hit) {
@@ -463,6 +477,9 @@ export const MobileApp: React.FC = () => {
         if (msg.type === "turn_done" && msg.sessionId) {
           const sid = msg.sessionId as string;
           setRunningSessions((prev) => ({ ...prev, [sid]: false }));
+          if (sid !== activeSessionRef.current) {
+            setUnreadSessionIds((prev) => ({ ...prev, [sid]: true }));
+          }
           setMessagesBySession((prev) => ({
             ...prev,
             [sid]: finalizeStreamingTurn(prev[sid] || []),
@@ -476,11 +493,14 @@ export const MobileApp: React.FC = () => {
           const upd = params?.update;
           if (!sid || !upd) return;
           if (upd.sessionUpdate === "config_option_update" && Array.isArray(upd.configOptions)) {
-            const mOpt = upd.configOptions.find((c: any) => c.id === "model");
-            if (mOpt?.currentValue) setCurrentModelId(mOpt.currentValue);
-            const eOpt = upd.configOptions.find((c: any) => c.id === "reasoning_effort");
-            if (eOpt?.currentValue) setReasoningEffort(eOpt.currentValue);
+            const saved = rememberSelection(sid, upd.configOptions);
+            if (sid !== activeSessionRef.current || pendingSelection(sid)) return;
+            if (saved.modelId) setCurrentModelId(saved.modelId);
+            setReasoningEffort(saved.effort);
             return;
+          }
+          if (upd.sessionUpdate === "agent_message_chunk" && sid !== activeSessionRef.current) {
+            setUnreadSessionIds((prev) => (prev[sid] ? prev : { ...prev, [sid]: true }));
           }
           setMessagesBySession((prev) => ({
             ...prev,
@@ -501,7 +521,19 @@ export const MobileApp: React.FC = () => {
     async (sid: string) => {
       setActiveSessionId(sid);
       setDrawerOpen(false);
+      setUnreadSessionIds((prev) => {
+        if (!prev[sid]) return prev;
+        const next = { ...prev };
+        delete next[sid];
+        return next;
+      });
       const sess = sessions.find((s) => s.sessionId === sid);
+      const saved = selectionFor(sid);
+      const model = models.find((m) => m.modelId === saved?.modelId);
+      if (model) {
+        setCurrentModelId(model.modelId);
+        setReasoningEffort(effortCatalog(model, saved?.effort || "", true).selected?.id ?? "");
+      }
       try {
         const res = await api(
           `/api/sessions/${encodeURIComponent(sid)}/messages?cwd=${encodeURIComponent(sess?.cwd || "")}`
@@ -513,19 +545,30 @@ export const MobileApp: React.FC = () => {
         // ignore
       }
     },
-    [api, sessions]
+    [api, sessions, models]
   );
 
-  const startFreshChat = useCallback(() => {
-    setActiveSessionId("");
-    setDrawerOpen(false);
-    setTimeout(() => textareaRef.current?.focus(), 60);
-  }, []);
+  const startFreshChat = useCallback(
+    (projectPath?: string) => {
+      if (projectPath) {
+        setSelectedProjectCwd(projectPath);
+        showToast(`将在 ${baseName(projectPath)} 中开启新对话`);
+      }
+      setActiveSessionId("");
+      setDrawerOpen(false);
+      setTimeout(() => textareaRef.current?.focus(), 60);
+    },
+    [showToast]
+  );
 
   const sendPrompt = useCallback(
-    async (overrideText?: string) => {
+    async (overrideText?: string, revision?: { sessionId: string; message: ChatMessage }) => {
+      let sid = revision?.sessionId ?? activeSessionRef.current;
+      if (!revision && revising.current.has(sid)) return;
       const rawText = (overrideText !== undefined ? overrideText : draft).trim();
-      const atts = overrideText !== undefined ? [] : pendingAttachments.slice();
+      const atts = revision
+        ? (revision.message.attachments || []).map((path) => ({ path, name: baseName(path) }))
+        : overrideText !== undefined ? [] : pendingAttachments.slice();
       if (!rawText && !atts.length) return;
 
       if (overrideText === undefined) {
@@ -535,21 +578,32 @@ export const MobileApp: React.FC = () => {
       }
 
       const displayText = rawText || `发送了 ${atts.length} 个附件`;
-      let sid = activeSessionRef.current;
-
       try {
+        // The prompt includes the full choice and retries it if an earlier write failed.
+        await pendingSelection(sid)?.catch(() => {});
         if (!sid) {
+          const targetCwd = selectedProjectCwd || desktopUi.projects?.[0] || activeCwd || undefined;
           const created = await api("/api/sessions/new", {
             method: "POST",
-            body: JSON.stringify({ title: displayText.slice(0, 44) }),
+            body: JSON.stringify({ title: displayText.slice(0, 44), cwd: targetCwd }),
           });
           sid = created?.sessionId || "";
           if (!sid) return;
+          rememberSelection(sid, [], { modelId: currentModelId, effort: reasoningEffort });
           setActiveSessionId(sid);
           setSessions((prev) =>
             prev.some((s) => s.sessionId === sid)
               ? prev
-              : [{ sessionId: sid, title: displayText.slice(0, 44), updatedAt: new Date().toISOString() }, ...prev]
+              : [
+                  {
+                    sessionId: sid,
+                    title: displayText.slice(0, 44),
+                    cwd: targetCwd,
+                    projectRoot: targetCwd,
+                    updatedAt: new Date().toISOString(),
+                  },
+                  ...prev,
+                ]
           );
         }
 
@@ -564,6 +618,7 @@ export const MobileApp: React.FC = () => {
               role: "user",
               text: displayText,
               attachments: atts.length ? atts.map((a) => a.path) : undefined,
+              imageThumbs: revision?.message.imageThumbs,
               timestamp: now,
             },
             {
@@ -616,8 +671,32 @@ export const MobileApp: React.FC = () => {
         }
       }
     },
-    [api, draft, pendingAttachments, currentModelId, reasoningEffort, webSearchMode, refreshGitStatus]
+    [api, draft, pendingAttachments, currentModelId, reasoningEffort, webSearchMode, refreshGitStatus, selectedProjectCwd, desktopUi.projects, activeCwd]
   );
+
+  const reviseUserMessage = async (message: ChatMessage, editedText?: string) => {
+    const sid = activeSessionId;
+    if (!sid || runningSessions[sid] || revising.current.has(sid)) {
+      throw new Error("请等待本轮回复结束，或先停止生成。");
+    }
+    revising.current.add(sid);
+    try {
+      await pendingSelection(sid);
+      const request = rewindRequest(sid, messagesBySession[sid] || [], message);
+      const result = await api("/api/rewind", { method: "POST", body: JSON.stringify(request) });
+      if (!result?.ok) throw new Error(result?.error || "无法撤回这条消息，请重新打开对话后重试。");
+      setMessagesBySession((prev) => ({ ...prev, [sid]: beforeMessage(prev[sid] || [], message.id) }));
+      if (editedText !== undefined) {
+        await sendPrompt(editedText, { sessionId: sid, message });
+      } else if (activeSessionRef.current === sid && !draftOccupied.current) {
+        setDraft(message.text);
+        setPendingAttachments((message.attachments || []).map((path) => ({ path, name: baseName(path) })));
+        textareaRef.current?.focus();
+      }
+    } finally {
+      revising.current.delete(sid);
+    }
+  };
 
   const cancelTurn = useCallback(async () => {
     const sid = activeSessionRef.current;
@@ -630,28 +709,42 @@ export const MobileApp: React.FC = () => {
     }));
   }, [api]);
 
-  const handleSelectModel = useCallback(
-    async (modelId: string) => {
-      setCurrentModelId(modelId);
-      setModelPopoverOpen(false);
-      await api("/api/config", {
+  const writeSelection = useCallback(
+    async (sessionId: string, configId: string, value: string) => {
+      const result = await api("/api/config", {
         method: "POST",
-        body: JSON.stringify({ sessionId: activeSessionRef.current, configId: "model", value: modelId }),
-      }).catch(() => {});
+        body: JSON.stringify({ sessionId, configId, value }),
+      });
+      if (!result?.ok) throw new Error(result?.error || "设置失败");
+      rememberSelection(sessionId, [], { modelId: result.currentModelId, effort: result.reasoningEffort });
     },
     [api]
   );
 
-  const handleSelectEffort = useCallback(
-    async (effort: string) => {
-      setReasoningEffort(effort);
-      setModelPopoverOpen(false);
-      await api("/api/config", {
-        method: "POST",
-        body: JSON.stringify({ sessionId: activeSessionRef.current, configId: "reasoning_effort", value: effort }),
-      }).catch(() => {});
+  const handleSelection = (modelId: string | null, effort: string) => {
+    const sid = activeSessionRef.current;
+    if (modelId) setCurrentModelId(modelId);
+    setReasoningEffort(effort);
+    applySelection(sid, modelId, effort, writeSelection).catch(() => {
+      if (sid !== activeSessionRef.current || pendingSelection(sid)) return;
+      setCurrentModelId(currentModelId);
+      setReasoningEffort(reasoningEffort);
+      showToast("模型或推理强度设置失败，请重试");
+      refreshStatus();
+    });
+  };
+
+  const handleToggleSubagentBoost = useCallback(
+    (next: boolean) => {
+      setSubagentBoost(next);
+      try {
+        window.localStorage.setItem("stark.subagentBoost", next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      showToast(next ? "已开启子智能体加速" : "已关闭子智能体加速");
     },
-    [api]
+    [showToast]
   );
 
   const handleCycleWebSearch = useCallback(async () => {
@@ -667,7 +760,6 @@ export const MobileApp: React.FC = () => {
   const openPlusSheet = useCallback(
     async (view: "main" | "plugins" | "skills" | "phrases" | "term" | "git" | "status") => {
       setDrawerOpen(false);
-      setModelPopoverOpen(false);
       setPlusSheetView(view);
       if (view === "plugins") {
         setSheetLoading(true);
@@ -788,17 +880,61 @@ export const MobileApp: React.FC = () => {
   const activeMessages = activeSessionId ? messagesBySession[activeSessionId] || [] : [];
   const isCurrentRunning = Boolean(activeSessionId && runningSessions[activeSessionId]);
   const hasInput = Boolean(draft.trim()) || pendingAttachments.length > 0;
-  const activeModel = models.find((m) => m.modelId === currentModelId) || models[0];
 
   const filteredSessions = useMemo(() => {
     const q = drawerSearch.trim().toLowerCase();
     if (!q) return sessions;
     return sessions.filter(
-      (s) => (s.title || "").toLowerCase().includes(q) || (s.cwd || "").toLowerCase().includes(q)
+      (s) =>
+        (s.title || "").toLowerCase().includes(q) ||
+        (s.cwd || "").toLowerCase().includes(q) ||
+        (s.projectRoot || "").toLowerCase().includes(q)
     );
   }, [sessions, drawerSearch]);
 
-  const groupedSessions = useMemo(() => groupSessionsByTime(filteredSessions), [filteredSessions]);
+  const projectGroups = useMemo(() => {
+    const pinnedSet = new Set((desktopUi.pinnedProjects || []).map(normalizePath).filter(Boolean));
+    const orderedPaths: string[] = [];
+    const seen = new Set<string>();
+    const addProj = (raw?: string) => {
+      const clean = normalizePath(raw);
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      orderedPaths.push(clean);
+    };
+
+    const desktopProjects = Array.isArray(desktopUi.projects) ? desktopUi.projects : [];
+    const sortedDesktop = [...desktopProjects].sort((a, b) => {
+      const ap = pinnedSet.has(normalizePath(a)) ? 0 : 1;
+      const bp = pinnedSet.has(normalizePath(b)) ? 0 : 1;
+      return ap - bp;
+    });
+    sortedDesktop.forEach(addProj);
+    for (const s of sessions) {
+      addProj(s.projectRoot || s.cwd);
+    }
+
+    const searching = Boolean(drawerSearch.trim());
+    return orderedPaths
+      .map((projPath) => {
+        const items = filteredSessions
+          .filter((s) => {
+            const sp = normalizePath(s.projectRoot || s.cwd);
+            return sp === projPath || normalizePath(s.cwd) === projPath;
+          })
+          .sort((a, b) => Date.parse(b.updatedAt || "0") - Date.parse(a.updatedAt || "0"));
+        return { path: projPath, name: baseName(projPath), items };
+      })
+      .filter((g) => !searching || g.items.length > 0 || g.name.toLowerCase().includes(drawerSearch.trim().toLowerCase()));
+  }, [desktopUi.projects, desktopUi.pinnedProjects, sessions, filteredSessions, drawerSearch]);
+
+  const recentSessions = useMemo(
+    () =>
+      [...filteredSessions]
+        .sort((a, b) => Date.parse(b.updatedAt || "0") - Date.parse(a.updatedAt || "0"))
+        .slice(0, 20),
+    [filteredSessions]
+  );
 
   // Exact live Desktop Welcome Center Logo URL (auto-updates immediately when Desktop changes logo!)
   const syncedWelcomeLogoUrl = useMemo(() => {
@@ -864,9 +1000,9 @@ export const MobileApp: React.FC = () => {
           </div>
         )}
 
-        {/* Left Slide-Over Drawer (Image 2 exact) */}
+        {/* Left Slide-Over Drawer: 开启新对话 + 项目分组(含展开显示) + 最近 */}
         <aside className="m-drawer">
-          <button type="button" className="m-drawer-new-btn" onClick={startFreshChat}>
+          <button type="button" className="m-drawer-new-btn" onClick={() => startFreshChat()}>
             <MessageCirclePlus size={18} strokeWidth={1.9} />
             <span>开启新对话</span>
           </button>
@@ -875,50 +1011,157 @@ export const MobileApp: React.FC = () => {
             <Search size={15} color="var(--text-muted)" />
             <input
               type="search"
-              placeholder="搜索对话内容..."
+              placeholder="搜索对话或项目..."
               value={drawerSearch}
               onChange={(e) => setDrawerSearch(e.target.value)}
             />
           </div>
 
           <div className="m-drawer-scroll">
-            {groupedSessions.length === 0 ? (
-              <div style={{ textAlign: "center", color: "var(--text-muted)", padding: "36px 12px", fontSize: 13.5 }}>
-                暂无对话记录
+            {/* Section 1: 项目 (Matches Desktop Sidebar + Screenshot 1:1) */}
+            <div className="m-drawer-group-head">
+              <button
+                type="button"
+                className="m-drawer-section-toggle"
+                onClick={() => setProjectsSectionOpen((v) => !v)}
+              >
+                <span>项目</span>
+                {projectsSectionOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              </button>
+              <button
+                type="button"
+                className="m-drawer-more-btn"
+                style={{ width: 26, height: 26 }}
+                onClick={() => openPlusSheet("term")}
+                title="远程工具"
+              >
+                <SlidersHorizontal size={14} />
+              </button>
+            </div>
+
+            {projectsSectionOpen &&
+              (projectGroups.length === 0 ? (
+                <div style={{ textAlign: "center", color: "var(--text-muted)", padding: "20px 12px", fontSize: 13.5 }}>
+                  暂无项目记录
+                </div>
+              ) : (
+                projectGroups.map((group) => {
+                  const isCollapsed = Boolean(collapsedProjects[group.path]);
+                  const showAll = Boolean(showAllByProject[group.path]) || Boolean(drawerSearch.trim());
+                  const visibleItems = showAll ? group.items : group.items.slice(0, 5);
+                  const hiddenCount = group.items.length - visibleItems.length;
+                  const hasProjUnread = group.items.some(
+                    (s) => Boolean(unreadSessionIds[s.sessionId]) && s.sessionId !== activeSessionId
+                  );
+
+                  return (
+                    <div key={group.path} className="m-proj-group">
+                      <div
+                        className="m-proj-row"
+                        onClick={() =>
+                          setCollapsedProjects((prev) => ({
+                            ...prev,
+                            [group.path]: !prev[group.path],
+                          }))
+                        }
+                      >
+                        <div className="m-proj-row-left">
+                          <Folder size={16.5} strokeWidth={1.65} className="m-proj-icon" />
+                          <span className="m-proj-name">{group.name}</span>
+                        </div>
+                        <div className="m-proj-row-right">
+                          {isCollapsed && hasProjUnread && <span className="m-drawer-unread-dot" />}
+                          <button
+                            type="button"
+                            className="m-proj-new-btn"
+                            title={`在 ${group.name} 中开启新对话`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              startFreshChat(group.path);
+                            }}
+                          >
+                            <SquarePen size={14.5} strokeWidth={1.7} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {!isCollapsed && group.items.length > 0 && (
+                        <div className="m-proj-threads">
+                          {visibleItems.map((s) => {
+                            const isAct = s.sessionId === activeSessionId;
+                            const isUnread = Boolean(unreadSessionIds[s.sessionId]) && !isAct;
+                            return (
+                              <button
+                                key={`proj-${group.path}-${s.sessionId}`}
+                                type="button"
+                                className={`m-drawer-item m-proj-thread-item ${isAct ? "active" : ""}`}
+                                onClick={() => selectSession(s.sessionId)}
+                              >
+                                <span className="m-drawer-item-title">{s.title || "新聊天"}</span>
+                                {isUnread ? (
+                                  <span className="m-drawer-unread-dot" aria-label="未读" />
+                                ) : (
+                                  isAct && <span className="m-drawer-item-dots">···</span>
+                                )}
+                              </button>
+                            );
+                          })}
+
+                          {hiddenCount > 0 && (
+                            <button
+                              type="button"
+                              className="m-proj-expand-btn"
+                              onClick={() =>
+                                setShowAllByProject((prev) => ({ ...prev, [group.path]: true }))
+                              }
+                            >
+                              展开显示
+                            </button>
+                          )}
+                          {showAll && group.items.length > 5 && !drawerSearch.trim() && (
+                            <button
+                              type="button"
+                              className="m-proj-expand-btn"
+                              onClick={() =>
+                                setShowAllByProject((prev) => ({ ...prev, [group.path]: false }))
+                              }
+                            >
+                              收起
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              ))}
+
+            {/* Section 2: 最近 (Exact same below 项目 as Desktop Sidebar) */}
+            {recentSessions.length > 0 && (
+              <div className="m-recent-section">
+                <div className="m-drawer-group-head" style={{ paddingTop: 16 }}>
+                  <span>最近</span>
+                </div>
+                {recentSessions.map((s) => {
+                  const isAct = s.sessionId === activeSessionId;
+                  const isUnread = Boolean(unreadSessionIds[s.sessionId]) && !isAct;
+                  return (
+                    <button
+                      key={`recent-${s.sessionId}`}
+                      type="button"
+                      className={`m-drawer-item ${isAct ? "active" : ""}`}
+                      onClick={() => selectSession(s.sessionId)}
+                    >
+                      <span className="m-drawer-item-title">{s.title || "新聊天"}</span>
+                      {isUnread ? (
+                        <span className="m-drawer-unread-dot" aria-label="未读" />
+                      ) : (
+                        isAct && <span className="m-drawer-item-dots">···</span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
-            ) : (
-              groupedSessions.map(([label, items], gIdx) => (
-                <React.Fragment key={label}>
-                  <div className="m-drawer-group-head">
-                    <span>{label}</span>
-                    {gIdx === 0 && (
-                      <button
-                        type="button"
-                        className="m-drawer-more-btn"
-                        style={{ width: 26, height: 26 }}
-                        onClick={() => openPlusSheet("term")}
-                        title="远程工具"
-                      >
-                        <SlidersHorizontal size={14} />
-                      </button>
-                    )}
-                  </div>
-                  {items.map((s) => {
-                    const isAct = s.sessionId === activeSessionId;
-                    return (
-                      <button
-                        key={s.sessionId}
-                        type="button"
-                        className={`m-drawer-item ${isAct ? "active" : ""}`}
-                        onClick={() => selectSession(s.sessionId)}
-                      >
-                        <span className="m-drawer-item-title">{s.title || "新聊天"}</span>
-                        {isAct && <span className="m-drawer-item-dots">···</span>}
-                      </button>
-                    );
-                  })}
-                </React.Fragment>
-              ))
             )}
           </div>
 
@@ -950,13 +1193,12 @@ export const MobileApp: React.FC = () => {
         <div className="m-stage">
           {drawerOpen && <div className="m-stage-scrim" onClick={() => setDrawerOpen(false)} />}
 
-          {/* Minimal Top Bar: Drawer Toggle + Model Pill ONLY (Images 1 & 8) */}
+          {/* Minimal Top Bar: Drawer Toggle + Exact Desktop PowerSlider Model Switcher */}
           <header className="m-topbar">
             <button
               type="button"
               className="m-circle-btn"
               onClick={() => {
-                setModelPopoverOpen(false);
                 setDrawerOpen((v) => {
                   const next = !v;
                   if (next) refreshStatus();
@@ -970,22 +1212,21 @@ export const MobileApp: React.FC = () => {
                 <line x1="5" y1="12" x2="19" y2="12" />
                 <line x1="5" y1="16.5" x2="14" y2="16.5" />
               </svg>
-              <span className={`m-online-dot ${connected ? "on" : ""}`} />
+              {Object.keys(unreadSessionIds).length > 0 && <span className="m-unread-dot" aria-label="有未读对话" />}
             </button>
 
-            <button
-              type="button"
-              className="m-model-pill"
-              onClick={() => {
-                setModelPopoverView("main");
-                setModelPopoverOpen((v) => !v);
-              }}
-            >
-              <span className="m-model-pill-name">
-                {activeModel ? shortModelName(activeModel.modelId, activeModel.name) : "S.T.A.R.K."}
-              </span>
-              <span className="m-model-pill-effort">{effortLabel(reasoningEffort)}</span>
-            </button>
+            <MobileSliderPreferences host={desktopUi.effortSlider}>
+              <PowerSlider
+                sessionKey={activeSessionId}
+                models={models}
+                selectedModel={currentModelId}
+                onSelectModel={handleSelection}
+                reasoningEffort={reasoningEffort}
+                onSelectReasoning={(effort) => handleSelection(null, effort)}
+                subagentBoost={subagentBoost}
+                onToggleSubagentBoost={handleToggleSubagentBoost}
+              />
+            </MobileSliderPreferences>
           </header>
 
           {/* Pending Mac Permission Request */}
@@ -1027,12 +1268,14 @@ export const MobileApp: React.FC = () => {
               />
             ) : (
               <MessageStream
+                key={activeSessionId}
                 messages={activeMessages}
+                onReviseUserMessage={reviseUserMessage}
                 activeCwd={activeCwd}
                 gitStatus={gitStatus}
                 isRunning={isCurrentRunning}
-                defaultExpandThought={desktopUi.defaultExpandThought}
                 showThinkingOrb={desktopUi.showThinkingOrb}
+                defaultExpandThought={desktopUi.defaultExpandThought}
                 voiceLang={desktopUi.voiceLang}
                 voiceId={desktopUi.voiceId}
                 voiceEnabled={desktopUi.voiceEnabled}
@@ -1162,108 +1405,6 @@ export const MobileApp: React.FC = () => {
             />
           </div>
         </div>
-
-        {/* Image 9 Exact Floating Model & Thinking Card Popover */}
-        {modelPopoverOpen && (
-          <>
-            <div className="m-popover-mask" onClick={() => setModelPopoverOpen(false)} />
-            <div className="m-model-popover">
-              {modelPopoverView === "effort" ? (
-                <>
-                  <button
-                    type="button"
-                    className="m-mp-row"
-                    onClick={() => setModelPopoverView("main")}
-                  >
-                    <span>← 思考等级</span>
-                  </button>
-                  <div className="m-mp-divider" />
-                  {EFFORT_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      className="m-mp-item"
-                      onClick={() => handleSelectEffort(opt.value)}
-                    >
-                      <div className="m-mp-item-text">
-                        <div className="m-mp-item-title">{opt.label}</div>
-                        <div className="m-mp-item-sub">{opt.desc}</div>
-                      </div>
-                      {opt.value === reasoningEffort && (
-                        <Check size={17} strokeWidth={1.85} className="m-mp-check" />
-                      )}
-                    </button>
-                  ))}
-                </>
-              ) : (
-                <>
-                  {modelPopoverView === "more" && (
-                    <>
-                      <button
-                        type="button"
-                        className="m-mp-row"
-                        onClick={() => setModelPopoverView("main")}
-                      >
-                        <span>← 返回常用模型</span>
-                      </button>
-                      <div className="m-mp-divider" />
-                    </>
-                  )}
-                  {(modelPopoverView === "more" ? models : models.slice(0, 3)).length === 0 ? (
-                    <div style={{ padding: "16px 18px", color: "var(--text-muted)", fontSize: 13.5 }}>
-                      正在加载模型列表...
-                    </div>
-                  ) : (
-                    (modelPopoverView === "more" ? models : models.slice(0, 3)).map((m) => (
-                      <button
-                        key={m.modelId}
-                        type="button"
-                        className="m-mp-item"
-                        onClick={() => handleSelectModel(m.modelId)}
-                      >
-                        <div className="m-mp-item-text">
-                          <div className="m-mp-item-title">{shortModelName(m.modelId, m.name)}</div>
-                          <div className="m-mp-item-sub">
-                            {m.description || m.providerName || "S.T.A.R.K. 智能模型"}
-                          </div>
-                        </div>
-                        {m.modelId === currentModelId && (
-                          <Check size={17} strokeWidth={1.85} className="m-mp-check" />
-                        )}
-                      </button>
-                    ))
-                  )}
-                  {modelPopoverView === "main" && models.length > 3 && (
-                    <>
-                      <div className="m-mp-divider" />
-                      <button
-                        type="button"
-                        className="m-mp-row"
-                        onClick={() => setModelPopoverView("more")}
-                      >
-                        <span>更多模型</span>
-                        <span className="m-mp-row-right">
-                          {models.length} <ChevronRight size={15} />
-                        </span>
-                      </button>
-                    </>
-                  )}
-                  <div className="m-mp-divider" />
-                  <button
-                    type="button"
-                    className="m-mp-row"
-                    onClick={() => setModelPopoverView("effort")}
-                  >
-                    <span>思考等级</span>
-                    <span className="m-mp-row-right">
-                      {effortLabel(reasoningEffort)} <ChevronRight size={15} />
-                    </span>
-                  </button>
-                </>
-              )}
-            </div>
-          </>
-        )}
 
         {/* Images 6 & 7 Exact "+" Bottom Action Sheet */}
         {plusSheetView && (
@@ -1615,6 +1756,10 @@ export const MobileApp: React.FC = () => {
                     <div className="m-kv-row">
                       <span>工作区</span>
                       <span style={{ color: "var(--text-muted)", fontSize: 12 }}>{activeCwd}</span>
+                    </div>
+                    <div className="m-kv-row">
+                      <span>实时连接</span>
+                      <span>{connected ? "已连接" : "重连中..."}</span>
                     </div>
                     <div className="m-kv-row">
                       <span>Agent 引擎</span>
