@@ -24,7 +24,13 @@ This repository contains the Rust agent runtime (`xai-grok-pager` / ACP backend)
 
 ## S.T.A.R.K. Desktop
 
-**S.T.A.R.K. Desktop** (`desktop/`) provides the native macOS desktop GUI for **S.T.A.R.K.** (**Stark**), **J.A.R.V.I.S.**, **F.R.I.D.A.Y**, and **Freedive**, backed directly by the local Rust ACP agent runtime:
+**S.T.A.R.K. Desktop** (`desktop/`) provides the native macOS desktop GUI backed directly by the local Rust ACP agent runtime, featuring **3 primary work modes** (top-left mode switcher):
+
+- **S.T.A.R.K.** — Build, debug, and ship (`构建、调试和发布`): full engineering workspace with project sidebar, interleaved timeline, diff viewer, built-in Chromium browser, side chat, overview card, Git/Worktree, and plugins/MCP.
+- **J.A.R.V.I.S.** — Minimalist cursor dialogue (`极简光标对话`): clean sidebar-free cursor dialogue mode with isolated chat history.
+- **F.R.I.D.A.Y** — Team, memory, and collaboration (`团队、记忆和协作`): multi-agent bot workspace with shared memory and team workflows.
+
+Companion desktop features include **Freedive** (voice/text desktop computer-use overlay) and **Mini Companion**.
 
 ```sh
 cargo build -p xai-grok-pager-bin

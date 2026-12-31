@@ -1216,6 +1216,129 @@ export const App: React.FC = () => {
         if (found) handleSelectThreadRef.current(found, true);
       }
     });
+    const unsubRemoteChat = window.stark.onRemoteChatEvent?.(async (ev) => {
+      if (!ev || !ev.sessionId) return;
+      const sid = ev.sessionId;
+      const cwd = normPath(ev.cwd || desktopStateRef.current.projects?.[0] || "");
+
+      if (ev.type === "session_created") {
+        const title = ev.title || "新聊天";
+        setDesktopState((prev) => ({
+          ...prev,
+          threadTitles: { ...prev.threadTitles, [sid]: title },
+        }));
+        setThreads((prev) => {
+          if (prev.some((t) => t.sessionId === sid)) return prev;
+          const summary: ThreadSummary = {
+            sessionId: sid,
+            title,
+            cwd,
+            projectRoot: cwd,
+            modelId: ev.modelId,
+            updatedAt: ev.updatedAt || new Date().toISOString(),
+            running: false,
+          };
+          return [summary, ...prev];
+        });
+        setMessagesBySession((prev) => (prev[sid] ? prev : { ...prev, [sid]: [] }));
+        return;
+      }
+
+      if (ev.type === "user_message") {
+        const title = ev.title || (ev.text || "远程对话").slice(0, 44);
+        const nowIso = new Date(ev.timestamp || Date.now()).toISOString();
+        setDesktopState((prev) => ({
+          ...prev,
+          threadTitles: { ...prev.threadTitles, [sid]: prev.threadTitles[sid] && prev.threadTitles[sid] !== "新聊天" ? prev.threadTitles[sid] : title },
+        }));
+        setThreads((prev) => {
+          const existing = prev.find((t) => t.sessionId === sid);
+          const nextSummary: ThreadSummary = existing
+            ? {
+                ...existing,
+                title: existing.title && existing.title !== "新聊天" ? existing.title : title,
+                updatedAt: nowIso,
+                running: true,
+              }
+            : {
+                sessionId: sid,
+                title,
+                cwd,
+                projectRoot: cwd,
+                updatedAt: nowIso,
+                running: true,
+              };
+          return [nextSummary, ...prev.filter((t) => t.sessionId !== sid)];
+        });
+
+        setRunningSessions((prev) => ({ ...prev, [sid]: true }));
+
+        // If Desktop hasn't hydrated this existing thread yet, load disk history first so prior messages aren't masked
+        const existingMsgs = messagesBySessionRef.current[sid];
+        if (!existingMsgs) {
+          const hist = await window.stark.readSessionHistory(sid, cwd).catch(() => []);
+          const hydrated: ChatMessage[] = (Array.isArray(hist) ? hist : []).map((m) => ({
+            id: m.id || uid(),
+            role: m.role,
+            text: m.text || "",
+            thought: m.thought || undefined,
+            toolCalls: Array.isArray(m.toolCalls) ? m.toolCalls : undefined,
+            timeline: Array.isArray(m.timeline) ? m.timeline : undefined,
+            plan: Array.isArray(m.plan) ? m.plan : undefined,
+            durationMs: typeof m.durationMs === "number" ? m.durationMs : undefined,
+            timestamp: m.timestamp || Date.now(),
+            streaming: false,
+          }));
+          const alreadyHasLatest =
+            hydrated.length > 0 &&
+            hydrated[hydrated.length - 1].role === "user" &&
+            hydrated[hydrated.length - 1].text === (ev.text || "");
+          const userMsg: ChatMessage = {
+            id: uid(),
+            role: "user",
+            text: ev.text || "",
+            attachments: ev.attachments && ev.attachments.length > 0 ? ev.attachments : undefined,
+            timestamp: ev.timestamp || Date.now(),
+          };
+          setMessagesBySession((prev) => ({
+            ...prev,
+            [sid]: [...hydrated, ...(alreadyHasLatest ? [] : [userMsg]), ...(prev[sid] || [])],
+          }));
+        } else {
+          const userMsg: ChatMessage = {
+            id: uid(),
+            role: "user",
+            text: ev.text || "",
+            attachments: ev.attachments && ev.attachments.length > 0 ? ev.attachments : undefined,
+            timestamp: ev.timestamp || Date.now(),
+          };
+          setMessagesBySession((prev) => ({
+            ...prev,
+            [sid]: [...(prev[sid] || []), userMsg],
+          }));
+        }
+        return;
+      }
+
+      if (ev.type === "turn_done") {
+        setRunningSessions((prev) => ({ ...prev, [sid]: false }));
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.sessionId === sid ? { ...t, running: false, updatedAt: new Date().toISOString() } : t
+          )
+        );
+        setMessagesBySession((prev) => {
+          const list = prev[sid];
+          if (!list || list.length === 0) return prev;
+          const next = [...list];
+          const last = next[next.length - 1];
+          if (last && last.role === "assistant" && last.streaming) {
+            next[next.length - 1] = { ...last, streaming: false };
+          }
+          return { ...prev, [sid]: next };
+        });
+      }
+    });
     return () => {
       unsubNotif();
       unsubPerm();
@@ -1227,6 +1350,7 @@ export const App: React.FC = () => {
       unsubCompanionStatus?.();
       unsubSkydiveStatus?.();
       unsubCompanionAction?.();
+      unsubRemoteChat?.();
     };
   }, []);
 
@@ -1949,6 +2073,7 @@ export const App: React.FC = () => {
       title: tab.title || "新标签页",
       filePath: tab.filePath,
       url: tab.url,
+      initialCommand: tab.initialCommand,
       initialQuote: tab.initialQuote,
       quoteNonce: tab.quoteNonce,
     };
@@ -2591,6 +2716,23 @@ export const App: React.FC = () => {
           setSettingsOpen(false);
           setAppMode("stark");
           setActiveNav("plugins");
+        }}
+        onOpenSshTerminal={(host) => {
+          setSettingsOpen(false);
+          setAppMode("stark");
+          setActiveNav("chat");
+          openSideTab({
+            kind: "terminal",
+            title: `SSH · ${host.name}`,
+            initialCommand: host.sshCommand || `ssh ${host.user}@${host.host}`,
+          });
+          showToast(`正在连接 SSH：${host.name}`);
+        }}
+        onOpenRemoteUrl={(url, title) => {
+          setSettingsOpen(false);
+          setAppMode("stark");
+          setActiveNav("chat");
+          openBrowserTab(url, title);
         }}
         archivedThreads={archivedThreads}
         worktrees={worktrees}
@@ -3381,6 +3523,7 @@ export const App: React.FC = () => {
                     onShowToast={showToast}
                     voiceLang={desktopState.voiceLang}
                     voiceId={desktopState.voice?.voiceId || "Juniper"}
+                    voiceEnabled={desktopState.personalization?.starkVoiceEnabled !== false}
                   />
                 )}
 
@@ -3614,6 +3757,7 @@ export const App: React.FC = () => {
                   skills={skills}
                   voiceLang={desktopState.voiceLang}
                   voiceConfig={desktopState.voice}
+                  voiceEnabled={desktopState.personalization?.starkVoiceEnabled !== false}
                   voiceToggleNonce={voiceToggleNonce}
                   smartPunctuation={desktopState.appearance?.smartPunctuation !== false}
                   powertoolsEnabled={powertoolsEnabled}

@@ -1028,11 +1028,11 @@ fn fit_docs_ask_grok_tip(docs_path: &str, width: usize) -> String {
         return String::new();
     }
     let long =
-        format!("Tip · Ask Grok about the docs ({docs_path}), e.g. \"how do I set up MCP?\"");
+        format!("Tip · Ask S.T.A.R.K. about the docs ({docs_path}), e.g. \"how do I set up MCP?\"");
     if long.width() <= width {
         return long;
     }
-    let short = format!("Tip · Ask Grok about the docs · {docs_path}");
+    let short = format!("Tip · Ask S.T.A.R.K. about the docs · {docs_path}");
     if short.width() <= width {
         return short;
     }

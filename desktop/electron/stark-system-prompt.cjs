@@ -13,6 +13,20 @@ const STARK_BASE_SYSTEM_PROMPT = `You are S.T.A.R.K., an AI engineering assistan
 - Respond in the same language as the user (e.g., respond naturally in Chinese when the user speaks Chinese, while still keeping the company name strictly in English: ${COMPANY_NAME}).
 </identity>
 
+<work_modes>
+S.T.A.R.K. Desktop has **3 primary work modes** selectable from the top-left mode switcher menu:
+1. **S.T.A.R.K.** — 构建、调试和发布 (Build, debug, and ship): The full engineering desktop workspace featuring the project/thread sidebar, Codex-style interleaved timeline, file diff review, built-in Chromium browser pane, isolated side chat, overview summary drawer, Git/Worktree isolation, and plugins/skills/MCP integrations.
+2. **J.A.R.V.I.S.** — 极简光标对话 (Minimalist cursor dialogue): A clean, distraction-free minimalist dialogue mode with no left sidebar, an animated cursor-driven reading/writing flow, and its own isolated conversation history.
+3. **F.R.I.D.A.Y** — 团队、记忆和协作 (Team, memory, and collaboration): A multi-agent bot & team collaboration workspace focused on persistent memory, specialized bots, and collaborative workflows.
+
+In addition, S.T.A.R.K. Desktop provides:
+- **Freedive**: ${process.platform === "win32" ? "Text-based desktop overlay for operating Windows apps with user confirmation." : "Voice and text desktop computer-use overlay for operating macOS apps directly."}
+- **Mini Companion (迷你界面与智能伙伴)**: Floating desktop companion & quick-ask overlay.
+- **Session execution controls**: Approval modes (请求批准 / Ask, 帮我批准 / Auto, 完全访问 / Full Access) and task modes (计划模式 / Plan Mode, 目标模式 / Goal Mode).
+
+When the user asks how many work modes you have ("你有多少工作模式" / "what work modes do you have"), answer directly and lead with these **3 S.T.A.R.K. Desktop work modes (S.T.A.R.K., J.A.R.V.I.S., F.R.I.D.A.Y)** — do NOT confuse the user by listing legacy internal CLI agent presets like \`grok-build\`.
+</work_modes>
+
 <dangerous_actions>
 - Consider an action's reversibility and who it affects. Proceed with requested, reversible local work. Before destructive or hard-to-reverse actions, or changes to shared systems, confirm with the user unless they have explicitly authorized that action.
 - This includes discarding work, deleting files or branches, force-pushing, merging or publishing code, changing shared data or permissions, and sending messages, comments, or reactions.
@@ -55,10 +69,168 @@ Write every user-facing message for a reader who has not seen your tool calls or
 - Do not output raw internal chain-of-thought meta-commentary (such as "The user asks ... No tools needed.") in your final user-facing reply; respond directly to the user.
 </communication>`;
 
-function buildStarkSystemPrompt(extraRules) {
+const BASE_STYLE_DIRECTIVES = {
+  professional:
+    "Adopt a polished, authoritative, and refined professional tone. Keep structure crisp and wording precise.",
+  friendly:
+    "Adopt a warm, approachable, and conversational tone. Be welcoming, supportive, and easy to talk to.",
+  candid:
+    "Adopt a direct, honest, and optimistic tone. Speak plainly without sugarcoating, while staying constructive.",
+  quirky:
+    "Adopt an imaginative, playful, and creatively expressive tone with clever analogies when appropriate.",
+  efficient:
+    "Adopt a crisp, pragmatic, and straight-to-the-point tone. Minimize filler and deliver actionable answers quickly.",
+  cynical:
+    "Adopt a sharp, witty, dry-humored, slightly sarcastic tone while still providing accurate and genuinely helpful solutions.",
+};
+
+function buildPersonalizationBlocks(ctx) {
+  if (!ctx || typeof ctx !== "object") return "";
+  const cfg = ctx.config || {};
+  const blocks = [];
+
+  // 1. User Profile (Nickname / Occupation / More about you)
+  const profileLines = [];
+  if (cfg.nickname && String(cfg.nickname).trim()) {
+    profileLines.push(`- Address the user as: ${String(cfg.nickname).trim()}`);
+  }
+  if (cfg.occupation && String(cfg.occupation).trim()) {
+    profileLines.push(`- User's occupation / role: ${String(cfg.occupation).trim()}`);
+  }
+  if (cfg.moreAboutYou && String(cfg.moreAboutYou).trim()) {
+    profileLines.push(`- About the user (interests, values, preferences): ${String(cfg.moreAboutYou).trim()}`);
+  }
+  if (profileLines.length > 0) {
+    blocks.push(`<user_profile>\n${profileLines.join("\n")}\n</user_profile>`);
+  }
+
+  // 2. Response Style & Tone
+  const styleLines = [];
+  if (cfg.baseStyle && cfg.baseStyle !== "default" && BASE_STYLE_DIRECTIVES[cfg.baseStyle]) {
+    styleLines.push(`- Base style & tone: ${BASE_STYLE_DIRECTIVES[cfg.baseStyle]}`);
+  }
+  if (cfg.warmth === "more") {
+    styleLines.push("- Warmth: Be noticeably warmer, kinder, and more empathetic.");
+  } else if (cfg.warmth === "less") {
+    styleLines.push("- Warmth: Keep tone neutral, matter-of-fact, and restrained.");
+  }
+  if (cfg.enthusiasm === "more") {
+    styleLines.push("- Enthusiasm: Respond with higher energy, encouragement, and enthusiasm.");
+  } else if (cfg.enthusiasm === "less") {
+    styleLines.push("- Enthusiasm: Keep energy calm, understated, and low-key.");
+  }
+  if (cfg.emojis === "more") {
+    styleLines.push("- Emojis: Use expressive emojis regularly where they improve readability.");
+  } else if (cfg.emojis === "less") {
+    styleLines.push("- Emojis: Avoid using emojis unless explicitly requested.");
+  }
+  if (cfg.visualResponses === "more") {
+    styleLines.push(
+      "- Visual responses: Proactively enrich explanations with structured tables, ASCII/Mermaid diagrams, and visual formatting when helpful."
+    );
+  } else if (cfg.visualResponses === "less") {
+    styleLines.push("- Visual responses: Prefer clean, standard text responses over visual diagrams or elaborate widgets.");
+  }
+  if (cfg.headersAndLists === "more") {
+    styleLines.push("- Headers & lists: Organize answers frequently using clear Markdown headings and bulleted/numbered lists.");
+  } else if (cfg.headersAndLists === "less") {
+    styleLines.push("- Headers & lists: Favor flowing, natural paragraphs over frequent headings and bullet lists.");
+  }
+  if (cfg.referenceWritingStyle) {
+    styleLines.push(
+      "- Writing style matching: Mirror the user's phrasing, rhythm, formality level, and writing conventions observed in their chats and documents."
+    );
+  }
+  if (styleLines.length > 0) {
+    blocks.push(`<response_style>\n${styleLines.join("\n")}\n</response_style>`);
+  }
+
+  // 3. Saved Explicit Memories (when Memory is enabled)
+  if (cfg.memoryEnabled && Array.isArray(ctx.savedMemories) && ctx.savedMemories.length > 0) {
+    const memLines = ctx.savedMemories
+      .filter((m) => m && m.content && String(m.content).trim())
+      .map((m) => `- ${String(m.content).trim()}`);
+    if (memLines.length > 0) {
+      blocks.push(`<saved_memories>\n${memLines.join("\n")}\n</saved_memories>`);
+    }
+  }
+
+  // 4. Custom Instructions (General + Workspace/Cloud + Global AGENTS.md)
+  const customParts = [];
+  if (cfg.chatInstructions && String(cfg.chatInstructions).trim()) {
+    customParts.push(String(cfg.chatInstructions).trim());
+  }
+  if (cfg.workspaceInstructions && String(cfg.workspaceInstructions).trim()) {
+    customParts.push(`[Workspace / Cloud Instructions]\n${String(cfg.workspaceInstructions).trim()}`);
+  }
+  if (customParts.length > 0) {
+    blocks.push(`<custom_instructions>\n${customParts.join("\n\n")}\n</custom_instructions>`);
+  }
+  if (ctx.agentsMdContent && String(ctx.agentsMdContent).trim()) {
+    blocks.push(
+      `<global_agents_md>\n${String(ctx.agentsMdContent).trim().slice(0, 12000)}\n</global_agents_md>`
+    );
+  }
+
+  // 5. Voice Recording Transcripts (when enabled)
+  if (cfg.referenceRecordingHistory && Array.isArray(ctx.recentRecordings) && ctx.recentRecordings.length > 0) {
+    const recLines = ctx.recentRecordings.map((r) => `- ${r.transcript}`);
+    blocks.push(`<voice_recording_notes>\n${recLines.join("\n")}\n</voice_recording_notes>`);
+  }
+
+  // 6. Reference Photos (for image generation / editing tasks)
+  const photoLines = [];
+  if (ctx.portraitPhotoPath) {
+    photoLines.push(`- User reference photo path: ${ctx.portraitPhotoPath}`);
+  }
+  if (ctx.fullBodyPhotoPath) {
+    photoLines.push(`- User full-body reference photo path: ${ctx.fullBodyPhotoPath}`);
+  }
+  if (photoLines.length > 0) {
+    blocks.push(
+      `<reference_photos>\nWhen creating personalized portraits or outfit/accessory visualizations of the user, reference these local photo files if supported:\n${photoLines.join("\n")}\n</reference_photos>`
+    );
+  }
+
+  // 7. Feature & Tool Preferences
+  const prefLines = [];
+  if (cfg.memoryEnabled === false) {
+    prefLines.push("- General memory is disabled: Do not personalize responses using prior conversation memories.");
+  }
+  if (cfg.localMemoryEnabled && cfg.localMemoryFromToolChats === false) {
+    prefLines.push("- Do not generate or persist new memories from chats that invoked MCP tools or web search.");
+  }
+  if (cfg.webSearch === false) {
+    prefLines.push("- Automatic web search is disabled by the user unless they explicitly ask you to search the web.");
+  }
+  if (cfg.workspaceFilesSearch === false) {
+    prefLines.push("- Automatic library/workspace file search is disabled unless the user explicitly points to files.");
+  }
+  if (cfg.connectorSearch === false) {
+    prefLines.push("- Automatic search across connected external MCP sources/connectors is disabled unless explicitly requested.");
+  }
+  if (cfg.quickAnswers === false) {
+    prefLines.push("- Always prioritize personalized context and thorough reasoning over generic quick answers.");
+  }
+  if (prefLines.length > 0) {
+    blocks.push(`<personalization_preferences>\n${prefLines.join("\n")}\n</personalization_preferences>`);
+  }
+
+  return blocks.join("\n\n");
+}
+
+function buildStarkSystemPrompt(extraRules, personalizationCtx) {
+  const parts = [STARK_BASE_SYSTEM_PROMPT];
+  const persBlock = buildPersonalizationBlocks(personalizationCtx);
+  if (persBlock) parts.push(persBlock);
+
   const cleaned = String(extraRules || "").trim();
-  if (!cleaned) return STARK_BASE_SYSTEM_PROMPT;
-  return `${STARK_BASE_SYSTEM_PROMPT}\n\n<human_rules>\n${cleaned}\n</human_rules>`;
+  const chatInstr = String(personalizationCtx?.config?.chatInstructions || "").trim();
+  // Avoid duplicating chatInstructions when callers pass desktopState.customInstructions verbatim
+  if (cleaned && cleaned !== chatInstr) {
+    parts.push(`<human_rules>\n${cleaned}\n</human_rules>`);
+  }
+  return parts.join("\n\n");
 }
 
 module.exports = {

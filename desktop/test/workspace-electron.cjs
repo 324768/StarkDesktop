@@ -71,9 +71,15 @@ module.exports = async function checkWorkspace({ app, page, fixture, cwd, home }
     }
     if (label === "键盘快捷键") assert.match(await panel.innerText(), /Ctrl\+K/);
     if (label === "个性化") {
-      const rules = panel.locator("textarea");
+      const chatRow = panel.locator(".settings-row-line").filter({
+        has: page.getByText("S.T.A.R.K.", { exact: true }),
+      });
+      await chatRow.getByRole("button", { name: "编辑", exact: true }).click();
+      const rules = panel.locator(".pers-instructions-textarea");
       await rules.fill("");
       await rules.pressSequentially("stark-local-persistence-1234");
+      await panel.locator(".pers-save-pill").click();
+      await page.waitForFunction(async () => (await window.stark.getState()).customInstructions === "stark-local-persistence-1234");
       assert.equal((await page.evaluate(() => window.stark.getState())).customInstructions, "stark-local-persistence-1234");
     }
     if (label === "模型提供商") await panel.getByText(/Local smoke|smoke-chief/).first().waitFor();
@@ -90,6 +96,7 @@ module.exports = async function checkWorkspace({ app, page, fixture, cwd, home }
   const persisted = await page.evaluate(() => window.stark.getState());
   assert.equal(persisted.followUpMode, "steer");
   assert.equal(persisted.customInstructions, "stark-local-persistence-1234");
+  assert.equal(persisted.personalization.chatInstructions, persisted.customInstructions);
   console.log("Settings survived a renderer reload");
 
   await page.keyboard.press("Control+j");

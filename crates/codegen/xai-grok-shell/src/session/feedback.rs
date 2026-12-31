@@ -209,7 +209,7 @@ impl FeedbackHeuristics {
             tier1_feedback_mode: FeedbackMode::Thumbs,
             tier1_dismissible: true,
             tier1_prompt:
-                "You've been using Grok Code productively! Would you mind sharing quick feedback?"
+                "You've been using S.T.A.R.K. productively! Would you mind sharing quick feedback?"
                     .to_string(),
 
             // Tier 2: Complex session with friction

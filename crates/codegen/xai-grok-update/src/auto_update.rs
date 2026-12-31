@@ -183,7 +183,7 @@ pub fn print_update_status(status: &UpdateStatus, json: bool) -> anyhow::Result<
 
     if let Some(error) = status.error.as_deref() {
         println!(
-            "Grok Build - v{} [{}]",
+            "S.T.A.R.K. - v{} [{}]",
             status.current_version, status.channel
         );
         println!("Update check failed: {error}");
@@ -195,11 +195,11 @@ pub fn print_update_status(status: &UpdateStatus, json: bool) -> anyhow::Result<
     if status.update_available {
         if let Some(latest_version) = status.latest_version.as_deref() {
             println!(
-                "A new version of Grok Build is available: {} -> {}{}",
+                "A new version of S.T.A.R.K. is available: {} -> {}{}",
                 status.current_version, latest_version, channel_label
             );
         } else {
-            println!("A new version of Grok Build is available.");
+            println!("A new version of S.T.A.R.K. is available.");
         }
         if status.installer.as_deref() == Some(WINGET) {
             let target = match status.latest_version.as_deref() {
@@ -215,13 +215,13 @@ pub fn print_update_status(status: &UpdateStatus, json: bool) -> anyhow::Result<
 
     if let Some(latest_version) = status.latest_version.as_deref() {
         println!(
-            "Grok Build - v{} (latest: {}){}",
+            "S.T.A.R.K. - v{} (latest: {}){}",
             status.current_version, latest_version, channel_label
         );
         return Ok(());
     }
 
-    println!("Grok Build - v{}{}", status.current_version, channel_label);
+    println!("S.T.A.R.K. - v{}{}", status.current_version, channel_label);
     Ok(())
 }
 
@@ -777,7 +777,7 @@ pub async fn run_update_if_available(
     }
     if inst == WINGET {
         eprintln!(
-            "A new version of Grok Build is available: {current_version} -> {latest_version}"
+            "A new version of S.T.A.R.K. is available: {current_version} -> {latest_version}"
         );
         let target = if has_version_cap(&policy) {
             crate::winget::Target::Exact(&latest_version)
@@ -793,7 +793,7 @@ pub async fn run_update_if_available(
     let channel_label = format!(" [{}]", update_config.channel);
     if auto_update {
         eprintln!(
-            "A new version of Grok Build is available: {} -> {}{}",
+            "A new version of S.T.A.R.K. is available: {} -> {}{}",
             current_version, latest_version, channel_label
         );
         if interactive {
@@ -821,7 +821,7 @@ pub async fn run_update_if_available(
             return Ok(false);
         }
         eprintln!(
-            "A new version of Grok Build is available: {} -> {}{}",
+            "A new version of S.T.A.R.K. is available: {} -> {}{}",
             current_version, latest_version, channel_label
         );
         if interactive {
@@ -929,7 +929,7 @@ pub fn restart_grok() -> Result<()> {
     }
     cmd.env_clear();
     cmd.envs(std::env::vars_os().filter(|(k, _)| k != "GROK_AUTO_UPDATE"));
-    eprintln!("Restarting Grok...");
+    eprintln!("Restarting S.T.A.R.K....");
 
     // Use exec on Unix to replace the current process, avoiding stdio issues when the parent exits
     // On Windows, fall back to spawn and exit
@@ -2637,7 +2637,7 @@ pub async fn run_update(
     // When --version is given, skip the latest-version check and install directly
     if let Some(version) = pinned_version {
         eprintln!(
-            "Installing Grok {} (current: {})...",
+            "Installing S.T.A.R.K. {} (current: {})...",
             version, current_version
         );
         eprintln!();
@@ -2651,7 +2651,7 @@ pub async fn run_update(
             tracing::warn!("Failed to persist auto_update=false for pinned install: {e}");
         }
         eprintln!("  ✓ grok v{} installed successfully!", version);
-        eprintln!("  Please restart Grok.");
+        eprintln!("  Please restart S.T.A.R.K..");
         return Ok(Some(version.to_string()));
     }
 
@@ -2752,12 +2752,12 @@ pub async fn run_update(
         .unwrap_or(true)
     {
         eprintln!(
-            "Forcing reinstall of Grok {} (already up to date)",
+            "Forcing reinstall of S.T.A.R.K. {} (already up to date)",
             effective_current
         );
         &effective_current
     } else {
-        eprintln!("Updating Grok {} → {}", effective_current, install_target);
+        eprintln!("Updating S.T.A.R.K. {} → {}", effective_current, install_target);
         &install_target
     };
 
@@ -2771,7 +2771,7 @@ pub async fn run_update(
     eprintln!("  ✓ grok v{} installed successfully!", target_version);
 
     if !force && std::env::var_os("GROK_AUTO_UPDATE").is_none() {
-        eprintln!("  Please restart Grok.");
+        eprintln!("  Please restart S.T.A.R.K..");
     }
     Ok(Some(target_version.to_string()))
 }

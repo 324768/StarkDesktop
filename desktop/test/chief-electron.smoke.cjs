@@ -233,6 +233,39 @@ async function checkIdentity(page, fixture, cwd, app) {
   return id;
 }
 
+async function checkMobileIntegration(app, page, fixture, workspaceId) {
+  // Exercise the same handlers used for paired devices without starting a
+  // network listener or pairing anything in the user's profile.
+  await app.evaluate(({ app }) => {
+    const local = process.getBuiltinModule("module").createRequire(app.getAppPath() + "/package.json");
+    const { ConnectionsService } = local("./electron/connections-service.cjs");
+    const original = ConnectionsService.prototype.getState;
+    ConnectionsService.prototype.getState = function () {
+      ConnectionsService.prototype.getState = original;
+      globalThis.smokeMobile = this.handlers;
+      return original.call(this);
+    };
+  });
+  await page.evaluate(() => window.stark.connectionsGetState());
+  const ids = await app.evaluate(async () => (await globalThis.smokeMobile.listSessions()).map(s => s.sessionId));
+  assert.deepEqual(ids, workspaceId ? [workspaceId] : []);
+  await assert.rejects(app.evaluate(() =>
+    globalThis.smokeMobile.getSessionMessages("dsbot:fixture")), /团队会话/);
+  if (workspaceId) {
+    const first = fixture.requests.length;
+    await app.evaluate(async (_, sessionId) => {
+      const api = globalThis.smokeMobile;
+      await api.setConfigOption({ sessionId, configId: "model", value: "smoke-switch" });
+      await api.sendPrompt({ sessionId, text: "VERIFY_MOBILE_RULES" });
+    }, workspaceId);
+    const request = fixture.requests.slice(first).find(r => r.latest.includes("VERIFY_MOBILE_RULES"));
+    assert.equal(request?.model, "smoke-switch");
+    assert.ok(request.system.includes(userRule) && !request.system.includes(defaultRule));
+  }
+  await app.evaluate(() => { delete globalThis.smokeMobile; });
+  console.log("Mobile workspace excluded team sessions and preserved per-session rules");
+}
+
 async function checkWorkspaceDrafts(page, cwd) {
   // The identity scenario created one ordinary workspace session via IPC.
   await page.reload();
@@ -550,6 +583,7 @@ async function main() {
       const listed = await page.evaluate(() => window.stark.listSessions(60));
       assert.deepEqual(listed.map(s => s.sessionId), workspaceId ? [workspaceId] : []);
       console.log("bot sessions absent from workspace history after backend restart");
+      await checkMobileIntegration(app, page, fixture, workspaceId);
     }
     assert.deepEqual(fixture.failures, []);
     console.log("PASS");

@@ -189,7 +189,7 @@ User-level configuration lives in `$GROK_HOME/config.toml` (default `~/.grok/con
 | `endpoints.trace_upload_endpoint_url` | `string` | `yes` | `user` | Custom S3-compatible endpoint for s3:// bucket uploads. Also GROK_TRACE_UPLOAD_ENDPOINT_URL. |
 | `endpoints.trace_upload_region` | `string` | `yes` | `user` | AWS region for s3:// bucket uploads; default us-east-1. Also GROK_TRACE_UPLOAD_REGION. |
 | `endpoints.trace_upload_url` | `string` | `pin` | `user` | Proxy destination for traces when no direct bucket is set. Also GROK_TRACE_UPLOAD_URL. |
-| `endpoints.xai_api_base_url` | `string` | `pin` | `user` | Public xAI API base. Also GROK_XAI_API_BASE_URL. |
+| `endpoints.xai_api_base_url` | `string` | `pin` | `user` | Public S.T.A.R.K. API base. Also GROK_XAI_API_BASE_URL. |
 
 ### `features`
 

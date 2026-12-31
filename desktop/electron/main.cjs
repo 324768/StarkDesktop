@@ -71,6 +71,8 @@ const { DeepSeekBot, isBotSession } = require("./deepseek-bot.cjs");
 const pluginService = require("./plugin-service.cjs");
 const companionService = require("./companion-service.cjs");
 const settingsExtraService = require("./settings-extra-service.cjs");
+const personalizationService = require("./personalization-service.cjs");
+const { ConnectionsService } = require("./connections-service.cjs");
 const freefallService = require("./freefall-service.cjs");
 const { BrowserBridge } = require("./browser-bridge.cjs");
 const { buildStarkSystemPrompt } = require("./stark-system-prompt.cjs");
@@ -114,6 +116,7 @@ const deepSeekBot = new DeepSeekBot({
   storage: safeStorage,
   broadcast,
 });
+const connectionsService = new ConnectionsService();
 
 function isLocalBuiltStarkBackend() {
   const bin = resolveBackendBinary(REPO_ROOT);
@@ -179,6 +182,246 @@ function findSessionDirOnDisk(sessionId, cwd) {
     // ignore scan errors
   }
   return null;
+}
+
+function isSubagentToolMeta(tc) {
+  const s = `${tc?.kind || ""} ${tc?.title || ""}`.toLowerCase();
+  return s === "task" || s.includes("subagent") || s.startsWith("task ") || s.includes("delegate");
+}
+
+function readSessionHistoryFromDisk(sessionId, cwd) {
+  const dir = findSessionDirOnDisk(sessionId, cwd);
+  if (!dir) return [];
+  const updatesFile = path.join(dir, "updates.jsonl");
+  if (!fs.existsSync(updatesFile)) return [];
+
+  const messages = [];
+  let curAssistant = null;
+  let seq = 0;
+  const nextId = (prefix) => `${prefix}-${++seq}`;
+
+  const finalizeAssistant = () => {
+    if (!curAssistant) return;
+    const endTs = curAssistant._lastTs || curAssistant.timestamp || Date.now();
+    curAssistant.durationMs = Math.max(0, endTs - (curAssistant.timestamp || endTs));
+    delete curAssistant._lastTs;
+    curAssistant = null;
+  };
+
+  try {
+    const lines = fs.readFileSync(updatesFile, "utf8").split("\n");
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      let obj;
+      try {
+        obj = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (obj?.method !== "session/update") continue;
+      const upd = obj?.params?.update;
+      const kind = upd?.sessionUpdate;
+      if (!kind) continue;
+      const rawTs = Number(obj.timestamp);
+      const tsMs = Number.isFinite(rawTs) && rawTs > 0 ? (rawTs > 1e12 ? rawTs : rawTs * 1000) : Date.now();
+
+      if (kind === "user_message_chunk") {
+        const text = upd?.content?.text || "";
+        if (!text) continue;
+        finalizeAssistant();
+        const last = messages[messages.length - 1];
+        if (last && last.role === "user") {
+          last.text += text;
+        } else {
+          messages.push({ id: nextId("hist-u"), role: "user", text, timestamp: tsMs, streaming: false });
+        }
+      } else if (
+        kind === "agent_thought_chunk" ||
+        kind === "agent_message_chunk" ||
+        kind === "tool_call" ||
+        kind === "tool_call_update" ||
+        kind === "plan"
+      ) {
+        if (!curAssistant) {
+          curAssistant = {
+            id: nextId("hist-a"),
+            role: "assistant",
+            text: "",
+            thought: "",
+            toolCalls: [],
+            timeline: [],
+            plan: [],
+            timestamp: tsMs,
+            _lastTs: tsMs,
+            streaming: false,
+          };
+          messages.push(curAssistant);
+        }
+        curAssistant._lastTs = Math.max(curAssistant._lastTs || tsMs, tsMs);
+        const tl = curAssistant.timeline;
+
+        if (kind === "agent_thought_chunk" && upd?.content?.text) {
+          const chunk = upd.content.text;
+          curAssistant.thought += chunk;
+          const tail = tl[tl.length - 1];
+          if (tail && tail.kind === "thought") tail.text += chunk;
+          else tl.push({ id: nextId("tl-t"), kind: "thought", text: chunk });
+        } else if (kind === "agent_message_chunk" && upd?.content?.text) {
+          const chunk = upd.content.text;
+          curAssistant.text += chunk;
+          const tail = tl[tl.length - 1];
+          if (tail && tail.kind === "narration") tail.text += chunk;
+          else tl.push({ id: nextId("tl-n"), kind: "narration", text: chunk });
+        } else if (kind === "tool_call") {
+          const tc = {
+            toolCallId: upd.toolCallId || nextId("tc"),
+            title: upd.title || upd.kind || "工具调用",
+            kind: upd.kind,
+            status: upd.status || "completed",
+            rawInput: upd.rawInput,
+            rawOutput: upd.rawOutput,
+            content: upd.content,
+            locations: upd.locations,
+            startedAt: tsMs,
+          };
+          const idx = curAssistant.toolCalls.findIndex((t) => t.toolCallId === tc.toolCallId);
+          if (idx >= 0) {
+            const prevTc = curAssistant.toolCalls[idx];
+            const isTerminal = tc.status === "completed" || tc.status === "failed";
+            curAssistant.toolCalls[idx] = {
+              ...prevTc,
+              ...tc,
+              startedAt: prevTc.startedAt || tsMs,
+              durationMs:
+                prevTc.durationMs ??
+                (isTerminal && prevTc.startedAt ? Math.max(0, tsMs - prevTc.startedAt) : undefined),
+            };
+          } else {
+            curAssistant.toolCalls.push(tc);
+          }
+
+          if (isSubagentToolMeta(tc)) {
+            const subIdx = tl.findIndex((b) => b.kind === "subagent" && b.toolCallId === tc.toolCallId);
+            if (subIdx >= 0) {
+              const cur = tl[subIdx];
+              tl[subIdx] = {
+                ...cur,
+                title: tc.title || cur.title,
+                status: tc.status || cur.status,
+                rawInput: tc.rawInput ?? cur.rawInput,
+                rawOutput: tc.rawOutput ?? cur.rawOutput,
+              };
+            } else {
+              tl.push({
+                id: nextId("tl-sub"),
+                kind: "subagent",
+                toolCallId: tc.toolCallId,
+                title: tc.title,
+                status: tc.status,
+                rawInput: tc.rawInput,
+                rawOutput: tc.rawOutput,
+              });
+            }
+          } else {
+            let updated = false;
+            for (const b of tl) {
+              if (b.kind === "tools") {
+                const ti = b.tools.findIndex((x) => x.toolCallId === tc.toolCallId);
+                if (ti >= 0) {
+                  const prevTc = b.tools[ti];
+                  const isTerminal = tc.status === "completed" || tc.status === "failed";
+                  b.tools[ti] = {
+                    ...prevTc,
+                    ...tc,
+                    startedAt: prevTc.startedAt || tsMs,
+                    durationMs:
+                      prevTc.durationMs ??
+                      (isTerminal && prevTc.startedAt ? Math.max(0, tsMs - prevTc.startedAt) : undefined),
+                  };
+                  updated = true;
+                  break;
+                }
+              }
+            }
+            if (!updated) {
+              let lastVisibleIdx = tl.length - 1;
+              while (lastVisibleIdx >= 0 && tl[lastVisibleIdx].kind === "thought") {
+                lastVisibleIdx -= 1;
+              }
+              if (lastVisibleIdx >= 0 && tl[lastVisibleIdx].kind === "tools") {
+                tl[lastVisibleIdx].tools.push(tc);
+              } else {
+                tl.push({ id: nextId("tl-tools"), kind: "tools", tools: [tc] });
+              }
+            }
+          }
+        } else if (kind === "tool_call_update") {
+          const tid = upd.toolCallId;
+          const idx = curAssistant.toolCalls.findIndex((t) => t.toolCallId === tid);
+          if (idx >= 0) {
+            const cur = curAssistant.toolCalls[idx];
+            const nextStatus = upd.status || cur.status;
+            const isTerminal = nextStatus === "completed" || nextStatus === "failed";
+            curAssistant.toolCalls[idx] = {
+              ...cur,
+              title: upd.title || cur.title,
+              status: nextStatus,
+              rawInput: upd.rawInput ?? cur.rawInput,
+              rawOutput: upd.rawOutput ?? cur.rawOutput,
+              content: upd.content ?? cur.content,
+              locations: upd.locations ?? cur.locations,
+              durationMs:
+                cur.durationMs ??
+                (isTerminal && cur.startedAt ? Math.max(0, tsMs - cur.startedAt) : undefined),
+            };
+          }
+          for (let i = 0; i < tl.length; i++) {
+            const b = tl[i];
+            if (b.kind === "subagent" && b.toolCallId === tid) {
+              tl[i] = {
+                ...b,
+                title: upd.title || b.title,
+                status: upd.status || b.status,
+                rawInput: upd.rawInput ?? b.rawInput,
+                rawOutput: upd.rawOutput ?? b.rawOutput,
+              };
+            } else if (b.kind === "tools") {
+              const ti = b.tools.findIndex((x) => x.toolCallId === tid);
+              if (ti >= 0) {
+                const cur = b.tools[ti];
+                const nextStatus = upd.status || cur.status;
+                const isTerminal = nextStatus === "completed" || nextStatus === "failed";
+                b.tools[ti] = {
+                  ...cur,
+                  title: upd.title || cur.title,
+                  status: nextStatus,
+                  rawInput: upd.rawInput ?? cur.rawInput,
+                  rawOutput: upd.rawOutput ?? cur.rawOutput,
+                  content: upd.content ?? cur.content,
+                  locations: upd.locations ?? cur.locations,
+                  durationMs:
+                    cur.durationMs ??
+                    (isTerminal && cur.startedAt ? Math.max(0, tsMs - cur.startedAt) : undefined),
+                };
+              }
+            }
+          }
+        } else if (kind === "plan" && Array.isArray(upd.entries)) {
+          curAssistant.plan = upd.entries;
+        }
+      }
+    }
+    finalizeAssistant();
+  } catch {
+    // ignore parse errors
+  }
+
+  return messages.filter((m) =>
+    m.role === "user"
+      ? Boolean(m.text.trim())
+      : Boolean(m.text.trim() || m.thought.trim() || m.toolCalls.length || m.timeline.length || m.plan.length)
+  );
 }
 
 function readSessionMessageTimestamps(sessionId, cwd) {
@@ -293,11 +536,18 @@ async function resolveSessionCwd(sessionId) {
   return REPO_ROOT;
 }
 
+function isTeamSession(id) {
+  return Boolean(id && (isBotSession(id) || botRuntime?.sessions.has(id) || botService.botSessionIds().has(id)));
+}
+
 function buildAcpSessionMeta(st, opts = {}) {
   const mode = opts.approvalMode || st?.approvalMode || "ask";
   const rules = opts.rules !== undefined ? opts.rules : st?.customInstructions;
+  const persCtx = personalizationService.buildPersonalizationPromptContext(st || {});
+  // Per-session rules replace only the general chat instructions.
+  if (opts.rules !== undefined) persCtx.config.chatInstructions = opts.rules;
   const meta = {
-    systemPromptOverride: buildStarkSystemPrompt(rules),
+    systemPromptOverride: buildStarkSystemPrompt(rules, persCtx),
   };
   if (opts.noReplay) meta.noReplay = true;
   if (mode === "full") meta.yoloMode = true;
@@ -452,6 +702,7 @@ function readDesktopState() {
     execMode: "local", // "local" | "worktree"
     followUpMode: "queue", // "queue" | "steer"
     customInstructions: "",
+    personalization: { ...personalizationService.DEFAULT_PERSONALIZATION },
     notificationsEnabled: true,
     notifications: {
       turnComplete: "unfocused",
@@ -710,6 +961,10 @@ function readDesktopState() {
           ...defaults.skydive,
           ...(parsed.skydive || {}),
         },
+        personalization: personalizationService.normalizePersonalization(
+          parsed.personalization,
+          parsed.customInstructions
+        ),
         profile: {
           ...defaults.profile,
           ...(parsed.profile || {}),
@@ -730,10 +985,32 @@ function readDesktopState() {
   return defaults;
 }
 
+const MOBILE_UI_SYNC_KEYS = [
+  "welcomeLogoId",
+  "customWelcomeLogos",
+  "welcomeLogoScale",
+  "logoSeries",
+  "logoVariant",
+  "theme",
+  "appLanguage",
+  "voice",
+];
+
 function writeDesktopState(patch) {
   const next = { ...readDesktopState(), ...patch };
   fs.mkdirSync(STATE_DIR, { recursive: true });
   fs.writeFileSync(STATE_FILE, JSON.stringify(next, null, 2), "utf8");
+  if (
+    patch &&
+    typeof connectionsService?.broadcastDesktopUi === "function" &&
+    MOBILE_UI_SYNC_KEYS.some((k) => k in patch)
+  ) {
+    try {
+      connectionsService.broadcastDesktopUi(buildMobileDesktopUiState(next));
+    } catch {
+      // ignore broadcast errors during early startup
+    }
+  }
   return next;
 }
 
@@ -1488,14 +1765,61 @@ const WELCOME_LOGO_EXT_BY_MIME = {
   "image/vnd.microsoft.icon": ".ico",
 };
 
+function padTightSvgLogoBuffer(buf) {
+  try {
+    let svg = buf.toString("utf8");
+    const vbMatch = svg.match(/viewBox\s*=\s*["']\s*(-?[\d.]+)\s+(-?[\d.]+)\s+([\d.]+)\s+([\d.]+)\s*["']/i);
+    const circleMatch = svg.match(/<circle\b[^>]*\bcx\s*=\s*["']([\d.]+)["'][^>]*\bcy\s*=\s*["']([\d.]+)["'][^>]*\br\s*=\s*["']([\d.]+)["']/i);
+    if (!vbMatch || !circleMatch) return buf;
+    const vx = Number(vbMatch[1]);
+    const vy = Number(vbMatch[2]);
+    const vw = Number(vbMatch[3]);
+    const vh = Number(vbMatch[4]);
+    const cx = Number(circleMatch[1]);
+    const cy = Number(circleMatch[2]);
+    const r = Number(circleMatch[3]);
+    if (![vx, vy, vw, vh, cx, cy, r].every(Number.isFinite) || r <= 0) return buf;
+    const pad = Math.round(Math.max(vw, vh) * 0.055);
+    const needsPad =
+      cx - r - vx < pad * 0.6 ||
+      cy - r - vy < pad * 0.6 ||
+      vx + vw - (cx + r) < pad * 0.6 ||
+      vy + vh - (cy + r) < pad * 0.6;
+    if (!needsPad) return buf;
+    const half = Math.ceil(r + pad);
+    const nx = Math.round(cx - half);
+    const ny = Math.round(cy - half);
+    const side = half * 2;
+    svg = svg.replace(
+      /<svg\b([^>]*)>/i,
+      (full) =>
+        full
+          .replace(/viewBox\s*=\s*["'][^"']*["']/i, `viewBox="${nx} ${ny} ${side} ${side}"`)
+          .replace(/\bwidth\s*=\s*["'][^"']*["']/i, `width="${side}"`)
+          .replace(/\bheight\s*=\s*["'][^"']*["']/i, `height="${side}"`)
+    );
+    svg = svg.replace(/<filter\b((?:(?!\bx=)[^>])*)>/gi, '<filter$1 x="-20%" y="-20%" width="140%" height="140%">');
+    return Buffer.from(svg, "utf8");
+  } catch {
+    return buf;
+  }
+}
+
+function readWelcomeLogoBuffer(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  const ext = path.extname(filePath).toLowerCase();
+  const mime = WELCOME_LOGO_MIME_BY_EXT[ext] || "image/png";
+  let buf = fs.readFileSync(filePath);
+  if (!buf.length || buf.length > 16 * 1024 * 1024) return null;
+  if (ext === ".svg") buf = padTightSvgLogoBuffer(buf);
+  return { buf, mime };
+}
+
 function readWelcomeLogoDataUrl(filePath) {
   try {
-    if (!filePath || !fs.existsSync(filePath)) return null;
-    const ext = path.extname(filePath).toLowerCase();
-    const mime = WELCOME_LOGO_MIME_BY_EXT[ext] || "image/png";
-    const buf = fs.readFileSync(filePath);
-    if (!buf.length || buf.length > 16 * 1024 * 1024) return null;
-    return `data:${mime};base64,${buf.toString("base64")}`;
+    const res = readWelcomeLogoBuffer(filePath);
+    if (!res) return null;
+    return `data:${res.mime};base64,${res.buf.toString("base64")}`;
   } catch {
     return null;
   }
@@ -1529,6 +1853,60 @@ function buildWelcomeLogosPayload(state) {
   return {
     welcomeLogoId: activeId,
     customs,
+  };
+}
+
+function readActiveWelcomeLogoFile(state) {
+  const st = state || readDesktopState();
+  const activeId = typeof st.welcomeLogoId === "string" && st.welcomeLogoId ? st.welcomeLogoId : null;
+  if (!activeId) return null;
+  const saved = Array.isArray(st.customWelcomeLogos) ? st.customWelcomeLogos : [];
+  const item = saved.find((c) => c && c.id === activeId && c.fileName);
+  if (!item) return null;
+  const safeFile = path.basename(item.fileName);
+  const fullPath = path.join(WELCOME_LOGOS_DIR, safeFile);
+  if (!fs.existsSync(fullPath)) return null;
+  const loaded = readWelcomeLogoBuffer(fullPath);
+  if (!loaded) return null;
+  return {
+    id: item.id,
+    fileName: safeFile,
+    fullPath,
+    mime: loaded.mime,
+    buf: loaded.buf,
+    version: `${item.id}-${item.createdAt || 0}-${safeFile}-pad1`,
+  };
+}
+
+function buildMobileDesktopUiState(state) {
+  const st = state || readDesktopState();
+  const activeLogo = readActiveWelcomeLogoFile(st);
+  let ptEnabled = true;
+  let ptCfg = {};
+  try {
+    const plugins = pluginService.getAllPluginsWithState();
+    const ptPlugin = Array.isArray(plugins) ? plugins.find((p) => p && p.id === "stark-powertools") : null;
+    ptEnabled = ptPlugin ? Boolean(ptPlugin.enabled) : true;
+    ptCfg = powertoolsService.readConfig() || {};
+  } catch {
+    ptEnabled = true;
+    ptCfg = { progressOrb: true, defaultExpandThought: false };
+  }
+  return {
+    theme: resolveEffectiveTheme(st.theme || "light"),
+    themeMode: st.theme || "system",
+    appLanguage: st.appLanguage || "auto",
+    logoSeries: st.logoSeries || "si",
+    logoVariant: st.logoVariant || "auto",
+    welcomeLogoId: activeLogo ? activeLogo.id : null,
+    welcomeLogoScale: st.welcomeLogoScale ?? 100,
+    hasCustomWelcomeLogo: Boolean(activeLogo),
+    customLogoVersion: activeLogo ? activeLogo.version : "",
+    showThinkingOrb: Boolean(ptEnabled && ptCfg.progressOrb !== false),
+    defaultExpandThought: Boolean(ptEnabled && ptCfg.defaultExpandThought),
+    voiceEnabled: st.voice?.enabled !== false,
+    voiceId: st.voice?.voiceId || "Juniper",
+    voiceLang: st.voice?.language || "zh-CN",
   };
 }
 
@@ -1686,7 +2064,56 @@ function registerIpc() {
   ipcMain.handle("app:doctor", () => runDoctorJson());
   ipcMain.handle("state:get", () => readDesktopState());
   ipcMain.handle("state:save", (_, patch) => {
-    const next = writeDesktopState(patch);
+    const prev = readDesktopState();
+    const normalizedPatch = { ...(patch || {}) };
+    if (normalizedPatch.personalization) {
+      const mergedPers = personalizationService.normalizePersonalization(
+        { ...(prev.personalization || {}), ...normalizedPatch.personalization },
+        normalizedPatch.customInstructions ?? prev.customInstructions
+      );
+      normalizedPatch.personalization = mergedPers;
+      if ("chatInstructions" in normalizedPatch.personalization) {
+        normalizedPatch.customInstructions = mergedPers.chatInstructions;
+      }
+      if ("webSearch" in normalizedPatch.personalization) {
+        normalizedPatch.agentConfig = {
+          ...(prev.agentConfig || {}),
+          ...(normalizedPatch.agentConfig || {}),
+          webSearch: mergedPers.webSearch ? "live" : "disabled",
+        };
+      }
+    } else if (typeof normalizedPatch.customInstructions === "string") {
+      normalizedPatch.personalization = personalizationService.normalizePersonalization(
+        { ...(prev.personalization || {}), chatInstructions: normalizedPatch.customInstructions },
+        normalizedPatch.customInstructions
+      );
+    }
+    if (normalizedPatch.agentConfig && "webSearch" in normalizedPatch.agentConfig && !patch?.personalization) {
+      const wsEnabled = normalizedPatch.agentConfig.webSearch !== "disabled";
+      normalizedPatch.personalization = personalizationService.normalizePersonalization(
+        { ...(prev.personalization || {}), webSearch: wsEnabled },
+        prev.customInstructions
+      );
+    }
+
+    const next = writeDesktopState(normalizedPatch);
+
+    if (
+      patch?.personalization &&
+      "localMemoryEnabled" in patch.personalization &&
+      patch.personalization.localMemoryEnabled !== prev.personalization?.localMemoryEnabled
+    ) {
+      personalizationService.syncMemoryConfigToGrokToml(next.personalization.localMemoryEnabled);
+    }
+
+    if (patch && (patch.personalization || typeof patch.customInstructions === "string")) {
+      // Refresh active ACP sessions' systemPromptOverride in the background
+      for (const sid of loadedAcpSessions) {
+        const cached = sessionContextCache.get(sid);
+        reapplyStarkSystemPrompt(sid, cached?.cwd, cached?.rules).catch(() => {});
+      }
+    }
+
     if (patch && patch.companion && miniCompanionWin && !miniCompanionWin.isDestroyed()) {
       miniCompanionWin.webContents.send("companion:config-updated", next.companion);
     }
@@ -2680,9 +3107,13 @@ function registerIpc() {
 
   // --- S.T.A.R.K. Powertools (adapted 1:1 from WhiteBr1ck/agy-powertools + auto-updater) ---
   ipcMain.handle("powertools:state", () => powertoolsService.getFullState());
-  ipcMain.handle("powertools:save-config", (_, patch) => ({
-    config: powertoolsService.saveConfig(patch || {}),
-  }));
+  ipcMain.handle("powertools:save-config", (_, patch) => {
+    const config = powertoolsService.saveConfig(patch || {});
+    try {
+      connectionsService.broadcastDesktopUi(buildMobileDesktopUiState());
+    } catch {}
+    return { config };
+  });
   ipcMain.handle("powertools:save-css", (_, css) => powertoolsService.saveCustomCss(css));
   ipcMain.handle("powertools:save-paste", (_, text) => powertoolsService.saveLongPasteAsFile(text));
   ipcMain.handle("powertools:check-update", (_, channel) =>
@@ -2720,6 +3151,11 @@ function registerIpc() {
   ipcMain.handle("plugins:catalog", () => pluginService.getAllPluginsWithState());
   ipcMain.handle("plugins:toggle", async (_, pluginId, enabled) => {
     const res = pluginService.togglePlugin(pluginId, Boolean(enabled));
+    if (pluginId === "stark-powertools") {
+      try {
+        connectionsService.broadcastDesktopUi(buildMobileDesktopUiState());
+      } catch {}
+    }
     if (res.requiresRestart && bridge) {
       try {
         await bridge.restart();
@@ -2892,6 +3328,12 @@ function registerIpc() {
         rules: opts.rules,
         approvalMode: opts.approvalMode,
       });
+      connectionsService.broadcastSessionCreated({
+        sessionId: scoped.sessionId,
+        cwd: sessionCwd,
+        title: st.threadTitles?.[scoped.sessionId] || "新聊天",
+        updatedAt: new Date().toISOString(),
+      });
     }
     return scoped;
   });
@@ -2930,8 +3372,10 @@ function registerIpc() {
     const sid = opts.sessionId;
     await pendingSessionConfig.get(sid);
     await ensureAcpSessionLoaded(sid);
+    const cached = sessionContextCache.get(sid);
+    connectionsService.broadcastUserMessage(sid, opts.text, Date.now(), cached?.cwd || "");
     try {
-      return await bridge.request(
+      const res = await bridge.request(
         "session/prompt",
         {
           sessionId: sid,
@@ -2939,11 +3383,13 @@ function registerIpc() {
         },
         30 * 60 * 1000
       );
+      connectionsService.broadcastTurnDone(sid);
+      return res;
     } catch (err) {
       if (sid && isUnknownSessionError(err)) {
         loadedAcpSessions.delete(sid);
         await ensureAcpSessionLoaded(sid);
-        return await bridge.request(
+        const res = await bridge.request(
           "session/prompt",
           {
             sessionId: sid,
@@ -2951,7 +3397,10 @@ function registerIpc() {
           },
           30 * 60 * 1000
         );
+        connectionsService.broadcastTurnDone(sid);
+        return res;
       }
+      connectionsService.broadcastTurnDone(sid);
       throw err;
     }
   });
@@ -2998,7 +3447,7 @@ function registerIpc() {
     }
   }
 
-  ipcMain.handle("acp:set-config-option", async (_, opts = {}) => {
+  async function queueSessionOption(opts) {
     // Renderer changes (model, effort, prompt) may arrive in the same frame.
     // Never send a prompt between a model switch and the no-replay attach.
     const id = opts.sessionId;
@@ -3010,11 +3459,13 @@ function registerIpc() {
     } finally {
       if (pendingSessionConfig.get(id) === task) pendingSessionConfig.delete(id);
     }
-  });
+  }
+  ipcMain.handle("acp:set-config-option", (_, opts = {}) => queueSessionOption(opts));
 
   ipcMain.handle("acp:respond-permission", (_, opts = {}) => {
     if (opts.rpcId < 0) return { ok: deepSeekBot.respond(opts) };
     bridge.respondPermission(opts.rpcId, opts.optionId, opts.cancelled);
+    connectionsService.notifyPermissionResolved(opts.rpcId);
     return { ok: true };
   });
 
@@ -3570,6 +4021,421 @@ function registerIpc() {
     } catch (e) {
       return { ok: false, error: e?.message || "重置工作环境失败" };
     }
+  });
+
+  // --- Personalization (Memory Summary, Saved Memories, Reference Photos, Global AGENTS.md) ---
+  const refreshActiveSessionPrompts = () => {
+    for (const sid of loadedAcpSessions) {
+      const cached = sessionContextCache.get(sid);
+      reapplyStarkSystemPrompt(sid, cached?.cwd, cached?.rules).catch(() => {});
+    }
+  };
+
+  ipcMain.handle("personalization:memory-summary", () => {
+    const st = readDesktopState();
+    return personalizationService.getMemorySummary(st.personalization || {});
+  });
+
+  ipcMain.handle("personalization:saved-memories-list", () =>
+    personalizationService.listSavedMemories()
+  );
+
+  ipcMain.handle("personalization:saved-memories-save", (_, input = {}) => {
+    const res = personalizationService.saveMemoryItem(input);
+    if (res.ok) refreshActiveSessionPrompts();
+    return res;
+  });
+
+  ipcMain.handle("personalization:saved-memories-delete", (_, id) => {
+    const res = personalizationService.deleteMemoryItem(id);
+    if (res.ok) refreshActiveSessionPrompts();
+    return res;
+  });
+
+  ipcMain.handle("personalization:saved-memories-clear", () => {
+    const res = personalizationService.clearSavedMemories();
+    if (res.ok) refreshActiveSessionPrompts();
+    return res;
+  });
+
+  ipcMain.handle("personalization:delete-memory-topic", (_, filePath) => {
+    const res = personalizationService.deleteMemoryTopic(filePath);
+    const st = readDesktopState();
+    return {
+      ...res,
+      summary: personalizationService.getMemorySummary(st.personalization || {}),
+    };
+  });
+
+  ipcMain.handle("personalization:delete-local-memories", () => {
+    const res = personalizationService.deleteAllLocalMemories();
+    const st = readDesktopState();
+    return {
+      ...res,
+      summary: personalizationService.getMemorySummary(st.personalization || {}),
+    };
+  });
+
+  ipcMain.handle("personalization:sync-local-memory", (_, enabled) => {
+    const st = readDesktopState();
+    const nextPers = { ...(st.personalization || {}), localMemoryEnabled: Boolean(enabled) };
+    const nextState = writeDesktopState({ personalization: nextPers });
+    const syncRes = personalizationService.syncMemoryConfigToGrokToml(Boolean(enabled));
+    refreshActiveSessionPrompts();
+    return { ...syncRes, state: nextState };
+  });
+
+  ipcMain.handle("personalization:list-photos", () => {
+    const st = readDesktopState();
+    return personalizationService.listReferencePhotos(st.personalization || {});
+  });
+
+  ipcMain.handle("personalization:pick-photo", async (event, kind = "portrait") => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const picked = await dialog.showOpenDialog(win, {
+      title: kind === "fullbody" ? "选择全身参考照片" : "选择参考照片",
+      properties: ["openFile"],
+      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp"] }],
+    });
+    if (picked.canceled || !picked.filePaths?.[0]) {
+      return { ok: false, canceled: true };
+    }
+    const st = readDesktopState();
+    const prevPers = st.personalization || {};
+    const fieldKey = kind === "fullbody" ? "fullBodyReferencePhoto" : "referencePhoto";
+    const res = personalizationService.saveReferencePhotoFromFile(
+      kind,
+      picked.filePaths[0],
+      prevPers[fieldKey]
+    );
+    if (!res.ok) return res;
+    const nextPers = { ...prevPers, [fieldKey]: res.meta };
+    const nextState = writeDesktopState({ personalization: nextPers });
+    refreshActiveSessionPrompts();
+    return {
+      ok: true,
+      photo: res.photo,
+      photos: personalizationService.listReferencePhotos(nextPers),
+      state: nextState,
+    };
+  });
+
+  ipcMain.handle("personalization:delete-photo", (_, kind = "portrait") => {
+    const st = readDesktopState();
+    const prevPers = st.personalization || {};
+    const fieldKey = kind === "fullbody" ? "fullBodyReferencePhoto" : "referencePhoto";
+    personalizationService.deleteReferencePhoto(kind, prevPers[fieldKey]);
+    const nextPers = { ...prevPers, [fieldKey]: null };
+    const nextState = writeDesktopState({ personalization: nextPers });
+    refreshActiveSessionPrompts();
+    return {
+      ok: true,
+      photos: personalizationService.listReferencePhotos(nextPers),
+      state: nextState,
+    };
+  });
+
+  ipcMain.handle("personalization:read-agents-md", (_, projectCwd = "") =>
+    personalizationService.readAgentsMd(projectCwd)
+  );
+
+  ipcMain.handle("personalization:write-agents-md", (_, content = "") => {
+    const res = personalizationService.writeAgentsMd(content);
+    if (res.ok) refreshActiveSessionPrompts();
+    return res;
+  });
+
+  // --- Connections (Control This Mac Mobile PWA + QR, Control Other Devices, Real SSH) ---
+  let remotePreferredModelId = "";
+  let remotePreferredEffort = "high";
+  let remoteWebSearchMode = "auto";
+  function checkRemoteSession(id) {
+    if (isTeamSession(id)) throw new Error("团队会话不在远程工作区中。");
+  }
+
+  connectionsService.setRuntimeHandlers({
+    getStatus: async () => (bridge ? bridge.getStatus() : { running: false }),
+    getActiveCwd: () => {
+      const st = readDesktopState();
+      return (Array.isArray(st.projects) && st.projects[0]) || REPO_ROOT;
+    },
+    getAccountInfo: async () => {
+      const st = readDesktopState();
+      let email = "";
+      try {
+        const auth = bridge ? await bridge.request("_x.ai/auth/info", {}) : null;
+        email = auth?.email || auth?.result?.email || "";
+      } catch {}
+      return {
+        displayName: st.profile?.displayName || os.userInfo().username || "S.T.A.R.K.",
+        email: email || st.profile?.username || os.userInfo().username,
+        avatarDataUrl: st.profile?.avatarDataUrl || null,
+      };
+    },
+    getDesktopUiState: () => buildMobileDesktopUiState(),
+    getWelcomeLogoFile: () => readActiveWelcomeLogoFile(),
+    listModels: async () => {
+      const models = readCachedModels();
+      const firstId = models[0]?.modelId || "";
+      if (!remotePreferredModelId || (models.length > 0 && !models.some((m) => m.modelId === remotePreferredModelId))) {
+        remotePreferredModelId = firstId;
+      }
+      return {
+        models,
+        currentModelId: remotePreferredModelId,
+        reasoningEffort: remotePreferredEffort,
+        webSearchMode: remoteWebSearchMode,
+      };
+    },
+    listPlugins: async () => {
+      const list = pluginService.getAllPluginsWithState();
+      return (Array.isArray(list) ? list : []).map((p) => ({
+        id: p.id,
+        name: p.name,
+        shortDesc: p.shortDesc || p.description || "",
+        enabled: Boolean(p.enabled),
+        kind: p.kind || "plugin",
+      }));
+    },
+    togglePlugin: async (pluginId, enabled) => {
+      const res = pluginService.togglePlugin(pluginId, Boolean(enabled));
+      if (res.requiresRestart && bridge) {
+        bridge.restart().catch(() => {});
+      }
+      return {
+        plugins: (res.plugins || []).map((p) => ({
+          id: p.id,
+          name: p.name,
+          shortDesc: p.shortDesc || p.description || "",
+          enabled: Boolean(p.enabled),
+          kind: p.kind || "plugin",
+        })),
+      };
+    },
+    listSkills: async () => {
+      if (!bridge) return [];
+      const st = readDesktopState();
+      const cwd = (Array.isArray(st.projects) && st.projects[0]) || REPO_ROOT;
+      const res = await bridge.request("_x.ai/skills/list", { cwd }).catch(() => null);
+      const list = res?.result?.skills || res?.skills || [];
+      return (Array.isArray(list) ? list : []).map((s) => ({
+        name: s.name || s.id || "",
+        description: s.description || "",
+      })).filter((s) => s.name);
+    },
+    listSessions: async () => {
+      if (!bridge) return [];
+      const limit = 80 + Math.min(400, botService.botSessionIds().size);
+      const res = await bridge.request("_x.ai/session/list", { limit }).catch(() => null);
+      const list = res?.result?.sessions || res?.sessions || [];
+      const st = readDesktopState();
+      const sideSet = new Set(st.sideChatSessionIds || []);
+      const archSet = new Set(st.archivedSessionIds || []);
+      return list
+        .filter((s) => s && s.sessionId && !isTeamSession(s.sessionId) && !sideSet.has(s.sessionId) && !archSet.has(s.sessionId))
+        .slice(0, 80)
+        .map((s) => ({
+          ...s,
+          title: st.threadTitles?.[s.sessionId] || s.title || s.sessionId?.slice(0, 8),
+        }));
+    },
+    getSessionMessages: async (sessionId, cwd) => {
+      checkRemoteSession(sessionId);
+      return readSessionHistoryFromDisk(sessionId, cwd);
+    },
+    newSession: async (opts = {}) => {
+      const st = readDesktopState();
+      const sessionCwd = opts.cwd || (Array.isArray(st.projects) && st.projects[0]) || REPO_ROOT;
+      const res = await bridge.request("session/new", {
+        cwd: sessionCwd,
+        mcpServers: [],
+        _meta: buildAcpSessionMeta(st, { approvalMode: st.approvalMode }),
+      });
+      const scoped = scopeSessionResponseToActiveProvider(res);
+      if (scoped?.sessionId) {
+        await alignSessionModel(scoped.sessionId, res?.models?.currentModelId,
+          scoped.models?.currentModelId, sessionCwd);
+        loadedAcpSessions.add(scoped.sessionId);
+        sessionContextCache.set(scoped.sessionId, {
+          cwd: sessionCwd,
+          modelId: scoped?.models?.currentModelId,
+        });
+        const initialTitle = String(opts.title || "").trim() || "新聊天";
+        const nextTitles = { ...(st.threadTitles || {}), [scoped.sessionId]: initialTitle };
+        writeDesktopState({ threadTitles: nextTitles });
+        broadcast("connections:remote-chat-event", {
+          type: "session_created",
+          sessionId: scoped.sessionId,
+          cwd: sessionCwd,
+          title: initialTitle,
+          modelId: scoped?.models?.currentModelId,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      return scoped;
+    },
+    setConfigOption: async (opts = {}) => {
+      if (opts.sessionId && opts.configId && opts.configId !== "web_search") {
+        checkRemoteSession(opts.sessionId);
+        await queueSessionOption(opts);
+      }
+      if (opts.configId === "model" && typeof opts.value === "string") {
+        remotePreferredModelId = opts.value;
+      } else if (opts.configId === "reasoning_effort" && typeof opts.value === "string") {
+        remotePreferredEffort = opts.value;
+      } else if (opts.configId === "web_search" && typeof opts.value === "string") {
+        remoteWebSearchMode = opts.value;
+        return { ok: true, webSearchMode: remoteWebSearchMode };
+      }
+      return {
+        ok: true,
+        currentModelId: remotePreferredModelId,
+        reasoningEffort: remotePreferredEffort,
+        webSearchMode: remoteWebSearchMode,
+      };
+    },
+    sendPrompt: async (opts = {}) => {
+      const sid = opts.sessionId;
+      checkRemoteSession(sid);
+      await pendingSessionConfig.get(sid);
+      await ensureAcpSessionLoaded(sid);
+      const cached = sessionContextCache.get(sid) || {};
+      const st = readDesktopState();
+
+      // Apply selected model & reasoning effort from mobile if changed
+      const targetModel = opts.modelId || remotePreferredModelId;
+      if (targetModel && targetModel !== cached.modelId) {
+        await queueSessionOption({ sessionId: sid, configId: "model", value: targetModel });
+      }
+      const targetEffort =
+        opts.reasoningEffort ||
+        (typeof opts.deepThink === "boolean" ? (opts.deepThink ? "high" : "low") : remotePreferredEffort);
+      if (targetEffort) {
+        await bridge
+          .request("session/set_config_option", {
+            sessionId: sid,
+            configId: "reasoning_effort",
+            value: targetEffort,
+          })
+          .catch(() => {});
+      }
+
+      // Update session title if still generic "新聊天"
+      const curTitle = st.threadTitles?.[sid];
+      const displayMsg = String(opts.displayText || opts.text || "").trim();
+      let updatedTitle = curTitle;
+      if (!curTitle || curTitle === "新聊天") {
+        updatedTitle = displayMsg.slice(0, 44) || "远程对话";
+        writeDesktopState({
+          threadTitles: { ...(st.threadTitles || {}), [sid]: updatedTitle },
+        });
+      }
+
+      // Build final prompt text including uploaded mobile files/photos
+      let finalPrompt = String(opts.text || "").trim();
+      const attachments = Array.isArray(opts.attachments) ? opts.attachments.filter(Boolean) : [];
+      if (attachments.length > 0) {
+        finalPrompt += `\n\n[用户从手机端上传了以下附件，请查看并结合回答]\n${attachments.map((p) => `- ${p}`).join("\n")}`;
+      }
+      const wsMode = opts.webSearchMode || remoteWebSearchMode;
+      if (wsMode === "on" && !/联网|搜索/.test(finalPrompt)) {
+        finalPrompt = `[联网搜索已强制开启，请优先检索最新网页资料]\n${finalPrompt}`;
+      } else if (wsMode === "off") {
+        finalPrompt = `[联网搜索已关闭，请勿发起联网检索]\n${finalPrompt}`;
+      }
+
+      const tsNow = Date.now();
+      // Sync user message to Desktop UI immediately!
+      broadcast("connections:remote-chat-event", {
+        type: "user_message",
+        sessionId: sid,
+        cwd: cached.cwd || REPO_ROOT,
+        title: updatedTitle,
+        text: displayMsg,
+        attachments,
+        timestamp: tsNow,
+      });
+      // Also notify any other connected mobile devices
+      connectionsService.broadcastUserMessage(sid, displayMsg, tsNow, cached.cwd || REPO_ROOT);
+
+      try {
+        const res = await bridge.request(
+          "session/prompt",
+          { sessionId: sid, prompt: [{ type: "text", text: finalPrompt }] },
+          30 * 60 * 1000
+        );
+        broadcast("connections:remote-chat-event", { type: "turn_done", sessionId: sid });
+        connectionsService.broadcastTurnDone(sid);
+        return res;
+      } catch (err) {
+        broadcast("connections:remote-chat-event", { type: "turn_done", sessionId: sid });
+        connectionsService.broadcastTurnDone(sid);
+        throw err;
+      }
+    },
+    cancelSession: async (sessionId) => {
+      checkRemoteSession(sessionId);
+      await bridge.notify("session/cancel", { sessionId });
+      broadcast("connections:remote-chat-event", { type: "turn_done", sessionId });
+      connectionsService.broadcastTurnDone(sessionId);
+      return { ok: true };
+    },
+    respondPermission: async (opts = {}) => {
+      bridge.respondPermission(opts.rpcId, opts.optionId, opts.cancelled);
+      return { ok: true };
+    },
+    getGitStatus: async (cwd) => gitService.getStatus(cwd || REPO_ROOT),
+  });
+
+  ipcMain.handle("acp:read-session-history", (_, sessionId, cwd) =>
+    readSessionHistoryFromDisk(sessionId, cwd)
+  );
+
+  ipcMain.handle("connections:get-state", () => connectionsService.getState());
+  ipcMain.handle("connections:start-server", (_, port) => connectionsService.startServer(port));
+  ipcMain.handle("connections:stop-server", () => connectionsService.stopServer());
+  ipcMain.handle("connections:create-pairing", (_, accessMode) =>
+    connectionsService.createPairingSession(accessMode)
+  );
+  ipcMain.handle("connections:update-server-config", (_, patch) =>
+    connectionsService.updateServerConfig(patch)
+  );
+  ipcMain.handle("connections:start-tunnel", () => connectionsService.startTunnel());
+  ipcMain.handle("connections:stop-tunnel", () => connectionsService.stopTunnel());
+  ipcMain.handle("connections:update-paired-device", (_, id, patch) =>
+    connectionsService.updatePairedDevice(id, patch)
+  );
+  ipcMain.handle("connections:revoke-paired-device", (_, id) =>
+    connectionsService.revokePairedDevice(id)
+  );
+  ipcMain.handle("connections:add-controlled-device", (_, input) =>
+    connectionsService.addControlledDevice(input)
+  );
+  ipcMain.handle("connections:probe-controlled-device", (_, id) =>
+    connectionsService.probeControlledDevice(id)
+  );
+  ipcMain.handle("connections:exec-controlled-shell", (_, id, command) =>
+    connectionsService.execControlledDeviceShell(id, command)
+  );
+  ipcMain.handle("connections:remove-controlled-device", (_, id) =>
+    connectionsService.removeControlledDevice(id)
+  );
+  ipcMain.handle("connections:ssh-save", (_, input) => connectionsService.saveSshHost(input));
+  ipcMain.handle("connections:ssh-delete", (_, id) => connectionsService.deleteSshHost(id));
+  ipcMain.handle("connections:ssh-test", (_, id) => connectionsService.testSshHost(id));
+  ipcMain.handle("connections:ssh-exec", (_, id, command, remoteCwd) =>
+    connectionsService.execSshCommand(id, command, remoteCwd)
+  );
+  ipcMain.handle("connections:ssh-import-config", () => connectionsService.importFromSshConfig());
+  ipcMain.handle("connections:ssh-pick-key", async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const picked = await dialog.showOpenDialog(win, {
+      title: "选择 SSH 私钥文件",
+      defaultPath: path.join(os.homedir(), ".ssh"),
+      properties: ["openFile", "showHiddenFiles"],
+    });
+    if (picked.canceled || !picked.filePaths?.[0]) return null;
+    return picked.filePaths[0];
   });
 
   // --- Mini Interface & Companions (Codex Pet v1/v2 + Floating Transparent Window) ---
@@ -4511,6 +5377,10 @@ app.whenReady().then(async () => {
       return;
     }
     broadcast("acp:notification", payload);
+    const sid = payload?.params?.sessionId;
+    if (!isTeamSession(sid)) {
+      connectionsService.broadcastAcpNotification(payload);
+    }
   });
   bridge.on("permission-request", (payload) => {
     const st = readDesktopState();
@@ -4531,6 +5401,7 @@ app.whenReady().then(async () => {
       }
     }
     broadcast("acp:permission-request", bot ? { ...payload, botSession: true } : payload);
+    if (!bot && !isTeamSession(payload.sessionId)) connectionsService.notifyPermissionRequest(payload);
   });
   bridge.on("agent-request", (payload) => broadcast("acp:agent-request", payload));
   bridge.on("ready", () => {
@@ -4544,8 +5415,13 @@ app.whenReady().then(async () => {
 
   terminalService.on("data", (payload) => broadcast("terminal:data", payload));
   terminalService.on("exit", (payload) => broadcast("terminal:exit", payload));
+  connectionsService.on("changed", (state) => broadcast("connections:updated", state));
 
   registerIpc();
+  const bootConnState = connectionsService.getState();
+  if (bootConnState.server.autoStart || bootConnState.pairedDevices.length > 0) {
+    connectionsService.startServer(bootConnState.server.port).catch(() => {});
+  }
   const bootState = readDesktopState();
   browserBridge.applySettings(bootState.browserSettings || {});
   createWindow(process.argv.includes("--configure-models") ? { settings: "providers" } : {});
@@ -4619,6 +5495,7 @@ app.on("before-quit", () => {
   providerHeaderProxy.stop();
   deepSeekBot.shutdown();
   browserBridge.stop();
+  connectionsService.stopServer().catch(() => {});
   terminalService.killAll();
   if (bridge) bridge.shutdown();
 });
