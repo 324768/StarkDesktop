@@ -143,7 +143,7 @@ async function extract(archive, bundle, signal) {
 }
 
 async function installBundle({ candidate, outputDir, signal, onProgress, fetchImpl = fetch }) {
-  const deadline = AbortSignal.timeout(30 * 60 * 1000);
+  const deadline = AbortSignal.timeout(90 * 60 * 1000);
   const timeout = signal ? AbortSignal.any([signal, deadline]) : deadline;
   timeout.throwIfAborted();
   const archive = path.join(outputDir, crypto.randomUUID() + ".tgz");

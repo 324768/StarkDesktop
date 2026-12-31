@@ -23,25 +23,16 @@ function output(fields) {
   }
 }
 
-// Construct the merge in Git's object database. Never check upstream files out
-// in the job permitted to push, and never select a conflict resolution for the user.
-function mergeTree(base, upstream) {
-  let tree;
-  try {
-    tree = git("merge-tree", "--write-tree", base, upstream);
-  } catch (err) {
-    if (err.status !== 1) throw err;
-    const paths = String(err.stdout).split("\n").filter(line => line.startsWith("CONFLICT")).slice(0, 20);
-    throw new Error(["Grok Build merge conflict. Resolve on a separate branch and open a PR to dev.", ...paths].join("\n"));
-  }
-  sha(tree);
-  if (git("diff", "--name-only", base, tree, "--", ".github")) {
-    throw new Error("Upstream changed .github; review workflow changes manually.");
-  }
-  return tree;
+// The sparse signing job also imports sha() from this module. Load the
+// desktop merge helper only in the sync job, which has a complete checkout.
+async function mergeTree(refs) {
+  const { mergeGrokTree } = require("../../desktop/electron/grok-tree.cjs");
+  return mergeGrokTree((args, input) => execFileSync("git", args, {
+    encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"],
+  }).trim(), refs);
 }
 
-function prepare({ base, upstream, common }) {
+async function prepare({ base, upstream, common }) {
   if (common === upstream) {
     console.log("dev already contains Grok Build " + upstream);
     return;
@@ -65,7 +56,7 @@ function prepare({ base, upstream, common }) {
     console.log("Awaiting manual PR: " + pending);
     return;
   }
-  const tree = mergeTree(base, upstream);
+  const tree = await mergeTree({ base, upstream, common });
   const previous = git("ls-remote", "--heads", "origin", "refs/heads/" + branch).split("\t")[0];
   let candidate;
   if (previous) {
@@ -86,7 +77,7 @@ function prepare({ base, upstream, common }) {
   output({ candidate, branch, upstream });
 }
 
-function inspect(mode) {
+async function inspect(mode) {
   const base = sha(git("rev-parse", "HEAD"));
   if (base !== sha(process.env.GITHUB_SHA)) throw new Error("Unexpected checkout");
   if (git("ls-remote", "--heads", "origin", "refs/heads/dev").split("\t")[0] !== base) {
@@ -96,7 +87,7 @@ function inspect(mode) {
   const upstream = sha(git("rev-parse", "FETCH_HEAD"));
   const common = sha(git("merge-base", "--all", base, upstream));
   // SOURCE_REV is the monorepo marker, NOT the public Git commit ID.
-  if (sha(git("show", base + ":SOURCE_REV")) !== sha(git("show", common + ":SOURCE_REV"))) {
+  if (sha(git("show", base + ":engines/grok/SOURCE_REV")) !== sha(git("show", common + ":SOURCE_REV"))) {
     throw new Error("SOURCE_REV and Git ancestry disagree. Check for a squash merge or rewritten official history.");
   }
   if (mode === "sync") return prepare({ base, upstream, common });
@@ -106,5 +97,8 @@ function inspect(mode) {
   console.log("Building Stark " + base + " with Grok Build " + common);
 }
 
-if (require.main === module) inspect(process.argv[2]);
+if (require.main === module) inspect(process.argv[2]).catch(err => {
+  console.error(err.message);
+  process.exitCode = 1;
+});
 module.exports = { sha };

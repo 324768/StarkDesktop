@@ -34,7 +34,7 @@ async function test(page) {
   page.setDefaultTimeout(4000);
   await page.route("**/*", route => route.abort());
   await page.setContent('<div id="root"></div>');
-  for (const file of ["codex.css", "profile.css", "engine-updates.css"]) {
+  for (const file of ["codex.css", "profile.css", "chat-engine.css", "engine-updates.css"]) {
     await page.addStyleTag({ path: path.join(root, "src/styles", file) });
   }
   await page.evaluate(() => {
@@ -102,6 +102,11 @@ async function test(page) {
   await click(grokNotice, "查看更新");
   await pageOpen();
   await text("S.T.A.R.K. Desktop v1.0.0").waitFor();
+  const logos = await page.locator(".engine-version h2 .engine-icon").evaluateAll(async icons => {
+    await Promise.all(icons.map(icon => icon.decode()));
+    return icons.map(icon => icon.currentSrc);
+  });
+  assert.equal(new Set(logos).size, 2);
   await grok.getByText("1.0.45 (a3e4d8693ead)").waitFor();
   await grok.getByText("团队版对应的官方提交").waitFor();
   await click(grok, "abcdef12");

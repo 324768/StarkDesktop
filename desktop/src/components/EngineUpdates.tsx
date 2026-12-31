@@ -3,6 +3,7 @@ import { ArrowUpRight, CheckCircle2, CircleAlert, Clock3, Download, Loader2, Rot
 import type { ChatEngine, EffectiveTheme, EngineUpdateState, LogoSeries, LogoVariant } from "../types";
 import { useI18n } from "../i18n";
 import { engineNames } from "../useChatEngine";
+import { EngineLogo } from "./EngineLogo";
 import { StarkAnimatedLogo } from "./StarkLogo";
 import "../styles/engine-updates.css";
 
@@ -203,7 +204,7 @@ function EnginePanel({ channel, focus }: { channel: Channel; focus: EngineUpdate
       <div className="engine-header">
         <div>
           <div className="engine-version">
-            <h2>{name}</h2>
+            <h2><EngineLogo engine={engine} /> {name}</h2>
             {state && <span>{!state.engineVersion ? t("版本未知") : codex
               ? <CodexRelease version={state.engineVersion} /> : state.engineVersion}</span>}
           </div>

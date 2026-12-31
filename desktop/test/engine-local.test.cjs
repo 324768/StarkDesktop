@@ -178,3 +178,45 @@ test("an older checked-out engine is distinguished from a newer source tree", as
   assert.deepEqual(await f.inspect({ upstream: installed }), { latest: next, upstream: f.base, available: true });
   assert.equal(await findBuiltUpstream(f.repoRoot, "unknown"), "");
 });
+
+test("relocated Grok merges only the official runtime and compiles from engines/grok", async t => {
+  const f = fixture(t);
+  // Simulate a real pre-migration official ancestor, then the move and
+  // customizations on Stark, then an independent official release.
+  git(f.official, "rm", "-q", "runtime");
+  fs.mkdirSync(path.join(f.official, "crates"));
+  const official = commit(f.official, { "crates/engine": "v1", "Cargo.toml": "[workspace]",
+    "README.md": "upstream", SOURCE_REV: "2".repeat(40) });
+  git(f.repoRoot, "fetch", "-q", "origin");
+  git(f.repoRoot, "merge", "-q", "--no-edit", "origin/main");
+  fs.mkdirSync(path.join(f.repoRoot, "engines/grok"), { recursive: true });
+  git(f.repoRoot, "mv", "SOURCE_REV", "crates", "Cargo.toml", "engines/grok/");
+  const moved = commit(f.repoRoot, {
+    "engines/grok/crates/stark": "model routing", "README.md": "custom",
+    "engines/codex-pin": "independent",
+  });
+  const latest = commit(f.official, { SOURCE_REV: "3".repeat(40), "crates/engine": "v2", "README.md": "changed" });
+  assert.deepEqual(await f.inspect(), { upstream: official, latest, available: true });
+  const { findBuiltUpstream } = require("../electron/engine-local.cjs");
+  assert.equal(await findBuiltUpstream(f.repoRoot, "1.0 (" + moved.slice(0, 12) + ")"), official);
+  f.cargo = `
+    const fs = require("node:fs");
+    const assert = require("node:assert/strict");
+    assert.equal(fs.readFileSync("crates/engine", "utf8"), "v2");
+    assert.equal(fs.readFileSync("crates/stark", "utf8"), "model routing");
+    assert.equal(fs.readFileSync("../../README.md", "utf8"), "custom");
+    assert.equal(fs.readFileSync("../codex-pin", "utf8"), "independent");
+    assert.ok(!fs.existsSync("../../Cargo.toml"));
+    fs.mkdirSync(process.argv[1], {recursive:true});
+    fs.writeFileSync(require("node:path").join(process.argv[1],process.argv[2]), "ok");
+  `;
+  const result = await f.build(latest);
+  assert.equal(result.sourceCommit, moved);
+  assert.equal(result.upstream, latest);
+  assert.ok(f.builds[0].endsWith(path.join("engines", "grok")));
+  assert.equal(fs.readFileSync(path.join(f.repoRoot, "engines/grok/crates/engine"), "utf8"), "v1");
+  assert.equal(git(f.repoRoot, "status", "--porcelain"), "");
+  commit(f.repoRoot, { "engines/grok/crates/engine": "custom" });
+  await assert.rejects(f.build(latest), /冲突/);
+  assert.equal(f.builds.length, 1);
+});

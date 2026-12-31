@@ -42,12 +42,20 @@ function fixture(t) {
   }
   git(dir, "init", "-q", "-b", "main", upstream);
   commit(upstream, "SOURCE_REV", "f".repeat(40));
-  const first = commit(upstream, "engine", "base");
+  commit(upstream, "Cargo.toml", "[workspace]");
+  commit(upstream, "README.md", "official");
+  const first = commit(upstream, "crates/engine", "base");
   git(dir, "clone", "--bare", "-q", upstream, remote);
   git(dir, "clone", "-q", remote, repo);
   git(repo, "switch", "-qc", "dev");
   git(repo, "config", "url." + upstream + ".insteadOf", "https://github.com/xai-org/grok-build.git");
-  const base = commit(repo, "stark", "custom");
+  fs.mkdirSync(path.join(repo, "engines/grok"), { recursive: true });
+  git(repo, "mv", "Cargo.toml", "SOURCE_REV", "crates", "engines/grok/");
+  git(repo, "update-index", "--add", "--cacheinfo", "160000," + "a".repeat(40) + ",engines/codex");
+  fs.mkdirSync(path.join(repo, "engines/codex"));
+  commit(repo, "README.md", "Stark");
+  commit(repo, "engines/grok/crates/custom", "Stark customizations");
+  const base = commit(repo, "desktop/stark", "custom");
   const push = () => {
     git(repo, "push", "-q", "origin", "dev");
     env.GITHUB_SHA = git(repo, "rev-parse", "HEAD");
@@ -65,7 +73,9 @@ function fixture(t) {
 test("sync keeps both histories, retries safely and reports the actual integrated revision", t => {
   const f = fixture(t);
   assert.deepEqual(f.run(), {});
-  const tip = f.commit(f.upstream, "engine", "v2");
+  f.commit(f.upstream, "README.md", "updated official");
+  f.commit(f.upstream, "SOURCE_REV", "d".repeat(40));
+  const tip = f.commit(f.upstream, "crates/engine", "v2");
   assert.deepEqual(f.run("release"), { upstream: f.first });
   const plan = f.run();
   assert.equal(plan.upstream, tip);
@@ -73,8 +83,12 @@ test("sync keeps both histories, retries safely and reports the actual integrate
   assert.equal(f.git(f.remote, "rev-parse", "dev"), f.base);
   assert.equal(f.git(f.remote, "rev-parse", plan.branch), plan.candidate);
   assert.equal(f.git(f.remote, "show", "-s", "--format=%P", plan.candidate), [f.base, tip].join(" "));
-  assert.equal(f.git(f.remote, "show", plan.candidate + ":engine"), "v2");
-  assert.equal(f.git(f.remote, "show", plan.candidate + ":stark"), "custom");
+  assert.equal(f.git(f.remote, "show", plan.candidate + ":engines/grok/crates/engine"), "v2");
+  assert.equal(f.git(f.remote, "show", plan.candidate + ":desktop/stark"), "custom");
+  assert.equal(f.git(f.remote, "show", plan.candidate + ":README.md"), "Stark");
+  assert.equal(f.git(f.remote, "show", plan.candidate + ":engines/grok/crates/custom"), "Stark customizations");
+  assert.equal(f.git(f.remote, "rev-parse", plan.candidate + ":engines/codex"), "a".repeat(40));
+  assert.equal(f.git(f.remote, "diff", "--name-only", f.base, plan.candidate), "engines/grok/SOURCE_REV\nengines/grok/crates/engine");
   assert.deepEqual(f.run(), plan);
   f.env.MOCK_PR = "fixture-pr";
   assert.deepEqual(f.run(), {});
@@ -86,24 +100,40 @@ test("sync keeps both histories, retries safely and reports the actual integrate
   f.push();
   assert.deepEqual(f.run("release"), { upstream: tip });
   assert.deepEqual(f.run(), {});
+  const next = f.commit(f.upstream, "crates/new-file", "more");
+  const again = f.run();
+  assert.equal(again.upstream, next);
+  assert.equal(f.git(f.remote, "show", again.candidate + ":engines/grok/crates/new-file"), "more");
+  assert.equal(f.git(f.remote, "show", again.candidate + ":engines/grok/crates/engine"), "v2");
+  assert.equal(f.git(f.remote, "merge-base", again.candidate, next), next);
 });
 
 test("conflicts and changes to workflow code never reach the sync branch", t => {
   const f = fixture(t);
-  f.commit(f.upstream, ".github/workflows/other.yml", "untrusted");
-  assert.throws(() => f.run(), /review workflow changes/);
-  f.env.GITHUB_SHA = f.commit(f.repo, "engine", "custom");
+  f.env.GITHUB_SHA = f.commit(f.repo, "engines/grok/crates/engine", "custom");
   assert.throws(() => f.run(), /dev moved/);
   f.push();
-  f.commit(f.upstream, "engine", "different");
+  f.commit(f.upstream, "crates/engine", "different");
   assert.throws(() => f.run(), /merge conflict/);
+  f.commit(f.upstream, ".github/workflows/other.yml", "untrusted");
+  assert.throws(() => f.run(), /review workflow changes/);
   assert.equal(f.git(f.remote, "for-each-ref", "--format=%(refname)", "refs/heads/sync"), "");
   assert.equal(f.git(f.repo, "status", "--porcelain"), "");
 });
 
+test("sync rejects unknown repository layouts and malformed upstream markers", t => {
+  const f = fixture(t);
+  f.commit(f.upstream, "SOURCE_REV", "invalid");
+  assert.throws(() => f.run(), /历史或源码树无效/);
+  f.commit(f.upstream, "SOURCE_REV", "1".repeat(40));
+  f.commit(f.upstream, "desktop/stark", "unrelated");
+  assert.throws(() => f.run(), /目录结构已变化/);
+  assert.equal(f.git(f.remote, "for-each-ref", "--format=%(refname)", "refs/heads/sync"), "");
+});
+
 test("release refuses an upstream marker that was copied without merging the history", t => {
   const f = fixture(t);
-  f.commit(f.repo, "SOURCE_REV", "1".repeat(40));
+  f.commit(f.repo, "engines/grok/SOURCE_REV", "1".repeat(40));
   f.push();
   assert.throws(() => f.run("release"), /SOURCE_REV and Git ancestry disagree/);
 });

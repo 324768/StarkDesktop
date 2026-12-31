@@ -4,15 +4,8 @@ on:
   push:
     branches: [dev]
     paths:
-      - SOURCE_REV
-      - 'crates/**'
-      - 'bin/**'
-      - 'prod/**'
-      - 'third_party/**'
-      - '.cargo/**'
-      - Cargo.lock
-      - Cargo.toml
-      - rust-toolchain.toml
+      - .github/workflows/release-engine.yml
+      - 'engines/grok/**'
       - desktop/electron/engine-signing-public.pem
   workflow_dispatch:
     inputs:
@@ -94,7 +87,7 @@ jobs:
         run: |
           git fetch --no-tags origin refs/heads/dev
           git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
-          git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- .github .cargo crates bin prod third_party SOURCE_REV Cargo.toml Cargo.lock rust-toolchain.toml desktop/electron/engine-signing-public.pem
+          git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- .github engines/grok desktop/electron/engine-signing-public.pem
           existing=$(git ls-remote origin "refs/tags/$TAG")
           test -z "$existing" || { echo "::error::Release tag already exists. Nothing was replaced."; exit 1; }
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \

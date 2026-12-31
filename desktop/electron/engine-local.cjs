@@ -5,6 +5,7 @@ const fs = require("node:fs/promises");
 const { constants } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { mergeGrokTree } = require("./grok-tree.cjs");
 
 const OFFICIAL = "https://github.com/xai-org/grok-build.git";
 const MAIN = "refs/heads/main";
@@ -57,14 +58,18 @@ function stopTree(child) {
 }
 
 // Don't surface raw Git/Cargo output: it can contain credentials or paths.
-function run(program, args, { cwd, signal, timeout = 45_000, failure, accept = [0], protocol }) {
+function run(program, args, { cwd, signal, timeout = 45_000, failure, accept = [0], protocol, input }) {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const env = environment();
     if (protocol) env.GIT_ALLOW_PROTOCOL = protocol;
     const child = childProcess.spawn(program, args, {
-      cwd, env, windowsHide: true, detached: !WINDOWS, stdio: ["ignore", "pipe", "ignore"],
+      cwd, env, windowsHide: true, detached: !WINDOWS, stdio: [input ? "pipe" : "ignore", "pipe", "ignore"],
     });
+    if (input) {
+      child.stdin.on("error", () => {}); // Git reports a rejected input via its exit code.
+      child.stdin.end(input);
+    }
     let output = "";
     let stopped;
     const stop = (reason) => {
@@ -114,13 +119,43 @@ async function contains(cwd, signal, ancestor, tip) {
   return result.code === 0;
 }
 
+const GROK_MARKER = "engines/grok/SOURCE_REV";
+
+async function markerAt(repoRoot, signal, head) {
+  const result = await git(repoRoot, signal, ["show", head + ":" + GROK_MARKER], { accept: [0, 128] });
+  return result.code === 0 ? sha(result.text) : "";
+}
+
 async function baseline(repoRoot, signal, head) {
-  // SOURCE_REV contains the monorepo revision, not a commit in the GitHub
-  // mirror. Its last change identifies the mirror commit imported into Stark.
+  // A move of SOURCE_REV into engines/grok is a Stark commit. Trace the
+  // exact marker blob to the original mirror commit, including second parents.
+  const nested = await markerAt(repoRoot, signal, head);
+  if (nested) {
+    const blob = sha((await git(repoRoot, signal, ["rev-parse", head + ":" + GROK_MARKER])).text);
+    const change = (await git(repoRoot, signal, ["log", "-1", "--full-history", "--no-merges", "--format=%H",
+      "--find-object=" + blob, "--diff-filter=AM", head, "--", "SOURCE_REV"])).text;
+    if (!change) return "";
+    const marker = await git(repoRoot, signal, ["show", sha(change) + ":SOURCE_REV"], { accept: [0, 128] });
+    return marker.text === nested ? change : "";
+  }
+  // Keep recognizing debug binaries compiled before the directory migration.
   const marker = await git(repoRoot, signal, ["show", head + ":SOURCE_REV"], { accept: [0, 128] });
   if (marker.code !== 0) return "";
   sha(marker.text);
   return sha((await git(repoRoot, signal, ["log", "-1", "--format=%H", head, "--", "SOURCE_REV"])).text);
+}
+
+async function mergeRelocated(src, signal, sourceCommit, latest, marker) {
+  const common = sha((await git(src, signal, ["merge-base", "--all", sourceCommit, latest])).text);
+  if (marker !== (await git(src, signal, ["show", common + ":SOURCE_REV"])).text) {
+    throw new Error("Grok 源码基准与官方历史不符，请检查是否丢失合并历史。");
+  }
+  const runGit = async (args, input) => (await git(src, signal, args, {
+    input, timeout: 3 * MINUTE, failure: "合并 Grok 源码失败，请检查冲突及 Git 版本。",
+  })).text;
+  const tree = sha(await mergeGrokTree(runGit, { base: sourceCommit, upstream: latest, common }));
+  return sha(await runGit(["-c", "user.name=Stark Local Build", "-c", "user.email=build@stark.invalid",
+    "commit-tree", tree, "-p", sourceCommit, "-p", latest, "-m", "Update engines/grok to " + latest]));
 }
 
 // A developer may already have pulled a new tree but still be running an
@@ -174,6 +209,7 @@ async function buildLocal({ repoRoot, outputDir, latest, previous, signal, onPro
     if (await headOf(src, signal, "FETCH_HEAD") !== latest) {
       throw new Error("官方版本已变化，请重新检查更新。");
     }
+    const marker = await markerAt(src, signal, sourceCommit);
     const base = await baseline(src, signal, sourceCommit);
     const included = await contains(src, signal, latest, sourceCommit);
     if ((!base && !included) || (base && !await contains(src, signal, base, latest))
@@ -184,8 +220,9 @@ async function buildLocal({ repoRoot, outputDir, latest, previous, signal, onPro
       throw new Error("本地源码与上次构建的分支已分叉，请检查本地提交后再更新。");
     }
     onProgress("正在隔离目录中合并官方更新并保留 Stark 的定制。");
-    await git(src, signal, ["checkout", "--detach", sourceCommit], { timeout: 3 * MINUTE });
-    if (!included) {
+    const checkout = marker && !included ? await mergeRelocated(src, signal, sourceCommit, latest, marker) : sourceCommit;
+    await git(src, signal, ["checkout", "--detach", checkout], { timeout: 3 * MINUTE });
+    if (!marker && !included) {
       await git(src, signal, ["-c", "user.name=Stark Local Build", "-c", "user.email=build@stark.invalid",
         "merge", "--no-ff", "--no-edit", "--no-gpg-sign", latest], {
         timeout: 3 * MINUTE, failure: "官方更新与 Stark 源码合并失败，可能存在冲突，请手动处理后再试。",
@@ -194,7 +231,7 @@ async function buildLocal({ repoRoot, outputDir, latest, previous, signal, onPro
     const commit = await headOf(src, signal);
     onProgress("正在编译 Rust 引擎，首次构建可能需要较长时间。");
     await run("cargo", ["build", "--locked", "-p", "xai-grok-pager-bin", "--release", "--target-dir", target], {
-      cwd: src, signal, timeout: 90 * MINUTE,
+      cwd: marker ? path.join(src, "engines", "grok") : src, signal, timeout: 90 * MINUTE,
       failure: "Rust 引擎编译失败，请检查 Rust 工具链、DotSlash、依赖、网络和磁盘空间。",
     });
     if (await headOf(root, signal) !== sourceCommit) throw new Error("构建期间本地提交已变化，请重新检查更新。");

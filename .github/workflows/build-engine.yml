@@ -39,7 +39,7 @@ jobs:
       CARGO_BUILD_JOBS: '2'
       COMMIT: ${{ inputs.commit }}
       ASSET: ${{ matrix.asset }}
-      ENGINE: target/release/xai-grok-pager${{ matrix.suffix }}
+      ENGINE: engines/grok/target/release/xai-grok-pager${{ matrix.suffix }}
     defaults:
       run:
         shell: bash
@@ -60,6 +60,7 @@ jobs:
           unzip -q protoc.zip -d .protoc
           node -e "console.log('PROTOC=' + require('node:path').resolve('.protoc/bin/protoc${{ matrix.suffix }}'))" >> "$GITHUB_ENV"
       - name: Build native Stark runtime
+        working-directory: engines/grok
         run: |
           rustc -vV | grep -F 'host: ${{ matrix.target }}'
           cargo build --locked --release -p xai-grok-pager-bin

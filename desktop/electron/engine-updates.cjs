@@ -98,7 +98,8 @@ class EngineUpdates {
     } catch (err) {
       if (err.code !== "ENOENT") this.readError = true;
     }
-    const localAvailable = profile.alternate === "local" && fs.existsSync(path.join(repoRoot, ".git")) && fs.existsSync(path.join(repoRoot, "Cargo.toml"));
+    const localAvailable = profile.alternate === "local" && fs.existsSync(path.join(repoRoot, ".git")) &&
+      ["engines/grok/Cargo.toml", "Cargo.toml"].some(file => fs.existsSync(path.join(repoRoot, file)));
     this.alternate = profile.alternate === "local" && !localAvailable ? null : profile.alternate;
     const source = this.alternate && (this.data.source === this.alternate || (!trustedTeam && !this.data.source))
       ? this.alternate : "team";
@@ -135,7 +136,7 @@ class EngineUpdates {
   publish(patch, title, body) {
     Object.assign(this.state, patch);
     const snapshot = this.status();
-    if (title) snapshot.notice = { id: crypto.randomUUID(), title: this.profile.label + " · " + title.replace("Stark 引擎", "引擎"), body: body || snapshot.message };
+    if (title) snapshot.notice = { id: crypto.randomUUID(), title: this.profile.label + " · " + title, body: body || snapshot.message };
     if (!this.controller.signal.aborted) this.emit(snapshot);
     return this.status();
   }
@@ -178,7 +179,7 @@ class EngineUpdates {
           "新引擎已启动并通过连接验证 · " + target.version;
         this.publish({ phase: staged.rollback ? "rolled_back" : "updated", message,
           upstream: target?.upstream || "", engineVersion: target?.version || "" },
-          staged.rollback ? "引擎已回退" : "Stark 引擎更新完成");
+          staged.rollback ? "引擎已回退" : "引擎更新完成");
         this.prune();
       } else {
         this.publish({ engineVersion: active.version, upstream: active.upstream });
@@ -272,7 +273,7 @@ class EngineUpdates {
       const message = "检测到新引擎 " + (result.version || result.latest.slice(0, 8)) +
         (auto ? "，将在 60 秒后自动准备更新，可在设置中暂缓" : "，可在设置中准备更新");
       if (auto) this.timer = setTimeout(() => this.apply(), this.delay);
-      return this.publish({ ...fields, phase: "available", message }, "Stark 引擎有可用更新");
+      return this.publish({ ...fields, phase: "available", message }, "发现新版本");
     } catch (err) {
       if (source === "team" && err.code === "NO_RELEASE") {
         const checkedAt = this.now();
@@ -303,7 +304,7 @@ class EngineUpdates {
     const signal = this.controller.signal;
     const start = source === "official" ? "即将下载并校验 OpenAI 官方稳定版，当前会话不受影响" :
       source === "local" ? "即将从已提交的 Stark 源码构建引擎，当前会话不受影响" : "即将下载并校验团队引擎，当前会话不受影响";
-    this.publish({ phase: "updating", message: start }, "正在准备 Stark 引擎更新");
+    this.publish({ phase: "updating", message: start }, "正在准备更新");
     try {
       fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
       workDir = await fs.promises.mkdtemp(path.join(this.root, ".prepare-"));
@@ -332,7 +333,7 @@ class EngineUpdates {
       }
       return this.publish({ phase: "staged", message: "引擎已就绪，完全退出并重新打开 Stark 后生效" }, "引擎更新已准备好");
     } catch (err) {
-      return this.publish({ phase: "error", message: "更新未完成，仍使用原引擎。 " + errorText(err) }, "Stark 引擎更新失败");
+      return this.publish({ phase: "error", message: "更新未完成，仍使用原引擎。 " + errorText(err) }, "引擎更新失败");
     } finally {
       this.busy = false;
       if (workDir) await fs.promises.rm(workDir, { recursive: true, force: true }).catch(() => {});
